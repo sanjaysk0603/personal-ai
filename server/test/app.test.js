@@ -85,6 +85,9 @@ test('calculator parses arithmetic without evaluating JavaScript', async () => {
   assert.equal(result.result, 80);
   await assert.rejects(() => executeTool('calculator', { expression: 'process.exit()' }));
   await assert.rejects(() => executeTool('calculator', { expression: '4 / 0' }), /zero/);
+  for (const expression of ['18% of 2450', '18 percent of 2450', 'What is 18 percent of 2450?', '2450 * 18 / 100']) {
+    assert.equal((await executeTool('calculator', { expression })).result, 441);
+  }
 });
 
 test('current datetime tool reports an Asia/Kolkata ISO timestamp', async () => {
@@ -123,6 +126,49 @@ test('tool loop executes calls and continues until the model returns text', asyn
   assert.deepEqual(calls, [{ name: 'web_search', args: { query: 'recent news' } }]);
   assert.equal(turns.length, 2);
   assert.equal(turns[1][2].role, 'function');
+});
+
+test('tool failures and invalid results are returned to Gemini and safely logged', async () => {
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+  const contents = [{ role: 'user', parts: [{ text: 'private full user prompt' }] }];
+  let turn = 0;
+  try {
+    const result = await runToolLoop({
+      contents,
+      tools: [],
+      generate: async () => {
+        turn += 1;
+        if (turn === 1) return { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'broken_tool', args: { query: 'private tool input' } } }] } }] };
+        if (turn === 2) return { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'bad_result', args: {} } }] } }] };
+        return { candidates: [{ content: { role: 'model', parts: [{ text: 'I can answer without the tool.' }] } }] };
+      },
+      execute: async name => {
+        if (name === 'broken_tool') {
+          const error = new Error('private tool input leaked; token test-key');
+          error.status = 503;
+          throw error;
+        }
+        return undefined;
+      },
+    });
+
+    assert.equal(result.reply, 'I can answer without the tool.');
+    const functionTurns = contents.filter(item => item.role === 'function');
+    assert.equal(functionTurns.length, 2);
+    assert.deepEqual(functionTurns.map(item => item.parts[0].functionResponse.name), ['broken_tool', 'bad_result']);
+    assert.deepEqual(functionTurns[0].parts[0].functionResponse.response.error, {
+      name: 'Error', message: '[redacted] leaked; token [redacted]', httpStatus: 503,
+    });
+    assert.match(logs[0][1].message, /\[redacted\]/);
+    assert.equal(logs[0][1].httpStatus, 503);
+    assert.equal(logs[0][1].tool, 'broken_tool');
+    assert.equal(JSON.stringify(logs).includes('private full user prompt'), false);
+    assert.equal(JSON.stringify(logs).includes('test-key'), false);
+  } finally {
+    console.error = originalError;
+  }
 });
 
 test('tool loop stops after five model turns', async () => {
