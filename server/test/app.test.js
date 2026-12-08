@@ -6,6 +6,7 @@ process.env.TURSO_DATABASE_URL = 'libsql://localhost';
 process.env.TURSO_AUTH_TOKEN = 'test-token';
 process.env.GEMINI_API_KEY = 'test-key';
 
+const { checkModels } = require('../utils/modelCheck');
 const { createApp } = require('../app');
 const { secretMatches } = require('../middleware/requireSecret');
 const { db } = require('../db/client');
@@ -30,6 +31,25 @@ test('API secret comparison handles equal, unequal, and missing values', () => {
   assert.equal(secretMatches('abc123', 'abc124'), false);
   assert.equal(secretMatches('abc123', 'short'), false);
   assert.equal(secretMatches('abc123', undefined), false);
+});
+
+test('model checker lists capabilities and checks configured model availability', async () => {
+  let requestedUrl;
+  const result = await checkModels({
+    apiKey: 'mock-secret', fallbackModel: 'fallback-chat',
+    fetchImpl: async url => {
+      requestedUrl = url;
+      return { ok: true, json: async () => ({ models: [
+        { name: 'models/gemini-3.1-flash-lite', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+        { name: 'models/fallback-chat', supportedGenerationMethods: ['generateContent'] },
+      ] }) };
+    },
+  });
+  assert.match(requestedUrl, /v1beta\/models\?key=mock-secret$/);
+  assert.equal(result.configured.chat.available, true);
+  assert.equal(result.configured.fallback.available, true);
+  assert.equal(result.configured.embedding.available, true);
 });
 
 test('health route is public and reports status', async t => {
@@ -393,6 +413,24 @@ test('Gemini retries chat, then uses the configured fallback model once', async 
   }
 });
 
+test('Gemini retries chat 404 responses, then switches to fallback model', async () => {
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
+  const calls = [];
+  const client = createGeminiClient({
+    fetchImpl: async url => {
+      calls.push(url);
+      return url.includes('gemini-test-fallback')
+        ? { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Recovered from 404.' }] } }] }) }
+        : { ok: false, status: 404, json: async () => ({}) };
+    }, sleep: async () => {}, random: () => 0,
+  });
+  try {
+    assert.equal(await client.chat([{ role: 'user', text: 'hello' }]), 'Recovered from 404.');
+    assert.equal(calls.length, 4);
+    assert.equal(calls.filter(url => url.includes('gemini-test-fallback')).length, 1);
+  } finally { delete process.env.GEMINI_FALLBACK_MODEL; }
+});
+
 test('Gemini tool loop falls back after primary retries and keeps using fallback', async () => {
   process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
   const originalFetch = global.fetch;
@@ -460,8 +498,8 @@ test('streaming 404 logs a secret-free path and switches to fallback model', asy
   try {
     const result = await client.streamChatWithTools([{ role: 'user', text: 'hello' }], '', () => {});
     assert.equal(result.reply, 'Fallback works.');
-    assert.equal(requests.length, 2);
-    assert.ok(requests[1].includes('gemini-stream-fallback'));
+    assert.equal(requests.length, 4);
+    assert.ok(requests[3].includes('gemini-stream-fallback'));
   } finally {
     delete process.env.GEMINI_FALLBACK_MODEL;
   }

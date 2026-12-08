@@ -27,8 +27,13 @@ class GeminiServiceError extends Error {
 
 function isRetryable(error) {
   return error instanceof GeminiApiError && (
-    error.status === 429 || (error.status >= 500 && error.status <= 599)
+    error.status === 404 || error.status === 429 || (error.status >= 500 && error.status <= 599)
   );
+}
+
+function logGemini404(url, model) {
+  const endpoint = new URL(url).pathname;
+  logger.error({ model, endpoint, status: 404 }, 'Gemini request returned 404');
 }
 
 function wait(milliseconds) {
@@ -97,7 +102,10 @@ function createGeminiClient({
     } catch {
       data = undefined;
     }
-    if (!response.ok) throw new GeminiApiError(response.status);
+    if (!response.ok) {
+      if (response.status === 404) logGemini404(url, new URL(url).pathname.split('/').pop().split(':')[0]);
+      throw new GeminiApiError(response.status);
+    }
     if (!data || typeof data !== 'object') throw new GeminiApiError(response.status);
     return data;
   }
@@ -131,7 +139,7 @@ function createGeminiClient({
       return data;
     } catch (primaryError) {
       const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim();
-      if (!fallbackModel || fallbackModel === CHAT_MODEL) throw new GeminiServiceError(primaryError);
+      if (!fallbackModel || fallbackModel === CHAT_MODEL || !isRetryable(primaryError)) throw new GeminiServiceError(primaryError);
 
       state.selectedModel = fallbackModel;
       try {
@@ -152,7 +160,7 @@ function createGeminiClient({
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     if (!response.ok) {
-      if (response.status === 404) logger.error({ model, endpoint: `${endpointPath}?alt=sse`, status: 404 }, 'Gemini streaming endpoint returned 404');
+      if (response.status === 404) logGemini404(url, model);
       throw new GeminiApiError(response.status);
     }
     logger.info({ model }, 'Gemini response received');
@@ -254,4 +262,6 @@ module.exports = {
   createGeminiClient,
   GeminiServiceError,
   FRIENDLY_ERROR,
+  CHAT_MODEL,
+  EMBED_MODEL,
 };

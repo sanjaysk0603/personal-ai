@@ -8,6 +8,7 @@
     "test:gemini": "node test-gemini.js",
     "test:db": "node server/db/test-db.js",
     "test": "node --test server/test/app.test.js",
+    "check:models": "node ./server/check-models.js",
     "start": "node ./server/index.js",
     "dev": "node --watch ./server/index.js"
   },
