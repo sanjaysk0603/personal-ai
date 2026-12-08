@@ -10,7 +10,12 @@ const { createApp } = require('../app');
 const { db } = require('../db/client');
 const { getToolDefinitions, executeTool } = require('../tools');
 const { runToolLoop, MAX_TOOL_ITERATIONS } = require('../services/toolLoop');
-const { chatWithTools } = require('../services/geminiService');
+const {
+  chatWithTools,
+  createGeminiClient,
+  GeminiServiceError,
+  FRIENDLY_ERROR,
+} = require('../services/geminiService');
 
 test('startup config reports all missing required variables', () => {
   assert.throws(
@@ -48,6 +53,22 @@ test('chat keeps secret authentication and message validation', async t => {
     body: JSON.stringify({}),
   });
   assert.equal(invalid.status, 400);
+});
+
+test('Gemini failures return a short friendly JSON error without provider details', async t => {
+  const server = createApp('test-secret', async () => {
+    throw new GeminiServiceError();
+  }).listen(0);
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-secret': 'test-secret' },
+    body: JSON.stringify({ message: 'Hello' }),
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: FRIENDLY_ERROR });
 });
 
 test('tool registry disables web search when Tavily is not configured', async () => {
@@ -177,6 +198,100 @@ test('Gemini chat sends tool declarations and completes a function call turn', a
     assert.deepEqual(result.sources, []);
   } finally {
     global.fetch = originalFetch;
+  }
+});
+
+test('Gemini retries embedding requests three times with exponential jitter', async () => {
+  const statuses = [429, 503, 200];
+  const delays = [];
+  let calls = 0;
+  const client = createGeminiClient({
+    fetchImpl: async () => {
+      calls += 1;
+      const status = statuses.shift();
+      return {
+        ok: status === 200,
+        status,
+        json: async () => status === 200
+          ? { embedding: { values: [0.1, 0.2] } }
+          : {},
+      };
+    },
+    sleep: async milliseconds => delays.push(milliseconds),
+    random: () => 0.5,
+  });
+
+  const embedding = await client.embed('sample text');
+  assert.deepEqual(embedding, [0.1, 0.2]);
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [350, 650]);
+});
+
+test('Gemini does not retry permanent client errors', async () => {
+  delete process.env.GEMINI_FALLBACK_MODEL;
+  let calls = 0;
+  const client = createGeminiClient({
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: false, status: 400, json: async () => ({}) };
+    },
+    sleep: async () => assert.fail('A client error must not be retried.'),
+  });
+
+  await assert.rejects(() => client.embed('sample text'), error => (
+    error instanceof GeminiServiceError && error.message === FRIENDLY_ERROR
+  ));
+  assert.equal(calls, 1);
+});
+
+test('Gemini retries chat, then uses the configured fallback model once', async () => {
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
+  const calls = [];
+  const delays = [];
+  const client = createGeminiClient({
+    fetchImpl: async url => {
+      calls.push(url);
+      if (url.includes('gemini-test-fallback')) {
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Recovered.' }] } }] }) };
+      }
+      return { ok: false, status: 503, json: async () => ({}) };
+    },
+    sleep: async milliseconds => delays.push(milliseconds),
+    random: () => 0,
+  });
+
+  try {
+    const reply = await client.chat([{ role: 'user', text: 'Hello' }]);
+    assert.equal(reply, 'Recovered.');
+    assert.equal(calls.length, 4);
+    assert.equal(calls.filter(url => url.includes('gemini-test-fallback')).length, 1);
+    assert.deepEqual(delays, [300, 600]);
+  } finally {
+    delete process.env.GEMINI_FALLBACK_MODEL;
+  }
+});
+
+test('Gemini returns a friendly service error when primary and fallback fail', async () => {
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
+  const calls = [];
+  const client = createGeminiClient({
+    fetchImpl: async url => {
+      calls.push(url);
+      return { ok: false, status: url.includes('gemini-test-fallback') ? 500 : 503, json: async () => ({ secret: 'not surfaced' }) };
+    },
+    sleep: async () => {},
+    random: () => 0,
+  });
+
+  try {
+    await assert.rejects(
+      () => client.chat([{ role: 'user', text: 'Hello' }]),
+      error => error instanceof GeminiServiceError && error.message === FRIENDLY_ERROR,
+    );
+    assert.equal(calls.length, 4);
+    assert.equal(calls.filter(url => url.includes('gemini-test-fallback')).length, 1);
+  } finally {
+    delete process.env.GEMINI_FALLBACK_MODEL;
   }
 });
 

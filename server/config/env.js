@@ -16,6 +16,7 @@ function getConfig(env = process.env) {
     tursoDatabaseUrl: env.TURSO_DATABASE_URL,
     tursoAuthToken: env.TURSO_AUTH_TOKEN,
     apiSecret: env.API_SECRET,
+    geminiFallbackModel: env.GEMINI_FALLBACK_MODEL?.trim() || '',
     tavilyApiKey: env.TAVILY_API_KEY || '',
     port: env.PORT || 3000,
   };

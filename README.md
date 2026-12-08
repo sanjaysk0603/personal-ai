@@ -66,6 +66,7 @@ You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.co
 
    ```
    GEMINI_API_KEY=your_gemini_key
+   GEMINI_FALLBACK_MODEL=
    TAVILY_API_KEY=your_tavily_key
    TURSO_DATABASE_URL=libsql://your-database-name.turso.io
    TURSO_AUTH_TOKEN=your_turso_token
@@ -86,6 +87,8 @@ You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.co
    npm run test:gemini
    npm run test:db
    ```
+
+`GEMINI_FALLBACK_MODEL` is optional. When configured, the server tries it once after the primary chat model exhausts its retries. It is not used for embeddings.
 
 4. Start the server:
 
@@ -140,6 +143,7 @@ The server is deployed on Render's free tier:
 - Build command: `npm install`
 - Start command: `npm start`
 - Environment variables: `GEMINI_API_KEY`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `API_SECRET`; `TAVILY_API_KEY` is optional
+- `GEMINI_FALLBACK_MODEL` is also optional
 
 Render's free tier sleeps after a period of inactivity, so the first request after a quiet spell can take up to a minute. Memory is stored in Turso, so nothing is lost when the server sleeps or redeploys.
 

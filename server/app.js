@@ -1,13 +1,13 @@
 const express = require('express');
-const chatRouter = require('./routes/chat');
+const { createChatRouter } = require('./routes/chat');
 const healthRouter = require('./routes/health');
 const { requireSecret } = require('./middleware/requireSecret');
 
-function createApp(apiSecret) {
+function createApp(apiSecret, chatService) {
   const app = express();
   app.use(express.json());
   app.use('/health', healthRouter);
-  app.use('/chat', requireSecret(apiSecret), chatRouter);
+  app.use('/chat', requireSecret(apiSecret), createChatRouter(chatService));
   return app;
 }
 
