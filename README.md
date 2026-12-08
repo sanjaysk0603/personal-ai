@@ -1,169 +1,124 @@
-# Personal AI Assistant with Persistent Memory
+# Personal AI Assistant Backend
 
-A personal AI assistant that remembers things about you across conversations. It runs as a small web API, stores its memory in a cloud database, and talks to a mobile app built with Expo.
+A CommonJS Node.js and Express API for a personal assistant with persistent memory. It uses Gemini for chat and embeddings, Turso/libSQL for storage, and optional Tavily search. The backend keeps conversation facts across sessions, retrieves relevant facts, and can call small server-side tools.
 
-Built from scratch using free tools only.
+## Architecture
 
-## What it does
-
-- Chats with you using Google Gemini.
-- Picks out facts worth remembering from your messages (for example, what you are learning or working on).
-- Saves those facts with embeddings, so it can find the relevant ones later by meaning, not just by keywords.
-- Adds the most relevant memories to every new reply, so the assistant feels like it knows you.
-- Keeps its memory in a cloud database, so memory survives restarts and redeploys.
-- Protects the chat endpoint with a secret key.
-
-## How it works
-
-For every message you send:
-
-1. The server turns your message into an embedding and searches the saved facts for the 5 most similar ones.
-2. It loads the last 8 messages of the conversation.
-3. It builds a prompt from the system instructions, the relevant memories, the recent messages, and your new message.
-4. Gemini can call enabled tools for current web results, calculations, the current date and time, notes, or reminders, then writes the reply.
-5. In the background, the server saves the exchange and asks Gemini to extract any lasting facts from your message. New facts are embedded and stored.
-
-## Tech stack
-
-| Part | Tool |
-| --- | --- |
-| Server | Node.js, Express |
-| AI model | Google Gemini API (chat and embeddings) |
-| Database | Turso (cloud SQLite) via `@libsql/client` |
-| Hosting | Render (free tier) |
-| Mobile app | Expo / React Native (separate repo: `personal-ai-app`) |
-
-## Project structure
-
-```
-personal-ai/
-├── server/
-│   ├── config/             Environment configuration and validation
-│   ├── db/                 Turso client, schema, and connection check
-│   ├── middleware/         Shared-secret authentication
-│   ├── routes/             Chat and health endpoints
-│   ├── services/           Chat, Gemini, memory, fact extraction, and tool loop
-│   ├── tools/              One module per tool, discovered by the registry
-│   ├── utils/              Similarity helpers
-│   ├── app.js              Express application setup
-│   └── index.js            Validates configuration and starts the server
-├── cli.js                  Chat from the terminal
-├── test-gemini.js          Checks that your Gemini key works
-└── package.json
+```mermaid
+flowchart LR
+  Client -->|x-api-secret| Express
+  Express --> Security[Helmet, CORS, rate limits, Zod]
+  Security --> Routes[Chat, streaming, memory, profile]
+  Routes --> Chat[Chat service and tool loop]
+  Chat --> Gemini[Gemini API]
+  Chat --> Tools[Calculator, time, notes, reminders, web search]
+  Tools --> Tavily[Optional Tavily API]
+  Chat --> Memory[Memory service]
+  Memory --> Turso[(Turso / libSQL)]
+  Memory --> Gemini
 ```
 
-## Setup
+## Features
 
-You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.com/app/apikey), and a free [Turso](https://turso.tech) database. Web search is optional and uses a free [Tavily API key](https://www.tavily.com/).
+- Backward-compatible `POST /chat` and Server-Sent Events at `POST /chat/stream`.
+- Gemini function/tool loop with retries, fallback model support, and citations for Tavily results.
+- Persistent facts deduplicated by embedding similarity, importance-aware recall, and rolling conversation summaries.
+- Authenticated memory listing, deletion, forgetting, and profile endpoints.
+- Calculator, Asia/Kolkata datetime, notes, reminders, and optional Tavily web search.
+- Helmet, configurable CORS, per-IP chat/stream limits, Zod validation, timing-safe API-secret checks, and Pino structured logs.
 
-1. Install the dependencies:
+## Setup in five steps
 
-   ```bash
-   npm install
-   ```
+1. Install Node.js 18+ and dependencies: `npm install`.
+2. Create a free Gemini API key and a Turso database. Create a Tavily key only if you want web search.
+3. Copy `.env.example` to `.env` and fill in the required environment variables listed below. Keep `.env` private.
+4. Run `npm test` to run the mocked test suite. Optionally run `npm run check:models` to check available Gemini model capabilities.
+5. Start the API with `npm start` (or `npm run dev` during development). The API listens on `PORT`, defaulting to 3000.
 
-2. Create a `.env` file in the project folder:
+## Environment variables
 
-   ```
-   GEMINI_API_KEY=your_gemini_key
-   GEMINI_FALLBACK_MODEL=
-   TAVILY_API_KEY=your_tavily_key
-   TURSO_DATABASE_URL=libsql://your-database-name.turso.io
-   TURSO_AUTH_TOKEN=your_turso_token
-   API_SECRET=a_long_random_string
-   PORT=3000
-   ```
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Yes | Gemini API authentication |
+| `GEMINI_FALLBACK_MODEL` | No | Chat model tried after retryable primary failures |
+| `TAVILY_API_KEY` | No | Enables the web search tool |
+| `TURSO_DATABASE_URL` | Yes | Turso/libSQL database URL |
+| `TURSO_AUTH_TOKEN` | Yes | Turso database authentication |
+| `API_SECRET` | Yes | Shared value for the `x-api-secret` request header |
+| `PORT` | No | HTTP listen port |
+| `CORS_ORIGINS` | No | Comma-separated allowed browser origins |
+| `RATE_LIMIT_WINDOW_MS` | No | Rate-limit window in milliseconds |
+| `CHAT_RATE_LIMIT_MAX` | No | Chat requests per IP per window |
+| `STREAM_RATE_LIMIT_MAX` | No | Stream requests per IP per window |
 
-   You can generate a random secret with:
+## API reference
 
-   ```bash
-   node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
-   ```
+Protected endpoints require `x-api-secret: YOUR_SECRET`, except `GET /health`. JSON endpoints use `Content-Type: application/json`.
 
-3. Check that the connections work:
+### `GET /health`
 
-   ```bash
-   npm test
-   npm run test:gemini
-   npm run test:db
-   ```
+Public health check.
 
-`GEMINI_FALLBACK_MODEL` is optional. When configured, the server tries it once after the primary chat model exhausts its retries. It is not used for embeddings.
-
-4. Start the server:
-
-   ```bash
-   npm start
-   ```
-
-## API
+```sh
+curl http://localhost:3000/health
+```
 
 ### `POST /chat`
 
-Send a message and get a reply.
+Accepts `{ "message": "..." }`; returns a `reply` with `toolsUsed` and `sources` metadata.
 
-Headers:
-
-- `Content-Type: application/json`
-- `x-api-secret: <your API_SECRET>`
-
-Body:
-
-```json
-{ "message": "I am learning to build AI assistants" }
+```sh
+curl http://localhost:3000/chat -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"message":"What is 18 percent of 2450?"}'
 ```
 
-Response:
+### `POST /chat/stream`
 
-```json
-{
-  "reply": "That's a great goal! ...",
-  "toolsUsed": [],
-  "sources": []
-}
+Accepts the same body as `/chat`. SSE events are `text`, `final` (with `toolsUsed` and `sources`), or `error`.
+
+```sh
+curl -N http://localhost:3000/chat/stream -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"message":"Summarize current AI news"}'
 ```
 
-If `TAVILY_API_KEY` is not configured, web search is omitted from the model's available tools. The free Tavily plan has a monthly request limit and stops requests when its credits run out.
+### `GET /memories`
 
-Requests without the correct secret get a `401 Unauthorized` response.
+Lists stored facts.
 
-Example with PowerShell:
-
-```powershell
-Invoke-RestMethod -Uri http://localhost:3000/chat -Method Post `
-  -ContentType "application/json" `
-  -Headers @{"x-api-secret"="YOUR_SECRET"} `
-  -Body '{"message": "Hello"}'
+```sh
+curl http://localhost:3000/memories -H 'x-api-secret: YOUR_SECRET'
 ```
 
-## Deployment
+### `DELETE /memories/:id`
 
-The server is deployed on Render's free tier:
+Deletes one fact by numeric ID.
 
-- Build command: `npm install`
-- Start command: `npm start`
-- Environment variables: `GEMINI_API_KEY`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `API_SECRET`; `TAVILY_API_KEY` is optional
-- `GEMINI_FALLBACK_MODEL` is also optional
+```sh
+curl -X DELETE http://localhost:3000/memories/12 -H 'x-api-secret: YOUR_SECRET'
+```
 
-Render's free tier sleeps after a period of inactivity, so the first request after a quiet spell can take up to a minute. Memory is stored in Turso, so nothing is lost when the server sleeps or redeploys.
+### `POST /memories/forget`
 
-## Known limitations
+Deletes facts embedding-similar to the supplied query.
 
-- It is built for one user and uses a single shared secret, not user accounts.
-- Memory search compares the question against every saved fact in the server's code. This is fine for a personal assistant but would not scale to a large number of facts.
-- Facts are not de-duplicated yet, so similar facts can pile up over time.
-- Reminders are stored for retrieval; this backend does not send notifications.
+```sh
+curl http://localhost:3000/memories/forget -X POST -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"query":"I no longer work at ExampleCo"}'
+```
 
-## Ideas for the future
+### `GET /profile`
 
-- Remove duplicate or outdated facts.
-- Add tools such as web search.
-- Replace the shared secret with real login.
-- Add a vector index for faster memory search.
+Returns a compact profile summary and saved facts.
 
-## What I learned
+```sh
+curl http://localhost:3000/profile -H 'x-api-secret: YOUR_SECRET'
+```
 
-- Language models do not remember anything by themselves. "Memory" comes from storing facts and retrieving the relevant ones for each prompt.
-- Embeddings and cosine similarity make it possible to search by meaning.
-- Free-tier hosting has trade-offs, such as servers that sleep and local files that disappear on redeploy, which is why the memory lives in a cloud database.
-- Model names change over time, so test an API connection by itself before building on it.
+## Render deployment notes
+
+- Use `npm install` as the build command and `npm start` as the start command.
+- Configure the required variables in Render’s environment settings. Set `CORS_ORIGINS` to the exact frontend origins when browser clients are used.
+- Render’s free web services may sleep when idle. Persistent memory is stored in Turso rather than the service filesystem.
+- Schema migrations run automatically when the server starts.
+- Keep model usage within Gemini’s free-tier quotas. `GEMINI_FALLBACK_MODEL` is optional and should also be an available model on the chosen API tier.
+
+## Design decisions
+
+Facts are stored with embeddings so retrieval can match meaning rather than exact words. Similarity above a fixed threshold updates an existing fact instead of duplicating it. Recall combines similarity, an extraction-time importance score, and recency. A bounded recent-message window keeps prompts smaller; older turns are condensed into a stored summary and supplied alongside retrieved facts. This keeps memory simple for a single-user assistant without introducing a separate vector database.

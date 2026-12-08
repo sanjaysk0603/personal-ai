@@ -7,6 +7,7 @@ process.env.TURSO_AUTH_TOKEN = 'test-token';
 process.env.GEMINI_API_KEY = 'test-key';
 
 const { checkModels } = require('../utils/modelCheck');
+const { saveFact, getRelevantFacts } = require('../services/memoryService');
 const { createApp } = require('../app');
 const { secretMatches } = require('../middleware/requireSecret');
 const { db } = require('../db/client');
@@ -125,6 +126,44 @@ test('memory and profile routes require auth and expose/delete stored facts', as
   const deleted = await fetch(`${base}/memories/7`, { method: 'DELETE', headers });
   assert.deepEqual(await deleted.json(), { deleted: true });
   assert.ok(statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM facts')));
+});
+
+test('memory facts deduplicate by embedding similarity and refresh importance', async () => {
+  const originalExecute = db.execute;
+  const originalFetch = global.fetch;
+  const saved = [{ id: 3, embedding: JSON.stringify([1, 0]) }];
+  const writes = [];
+  global.fetch = async (_url, options) => {
+    const text = JSON.parse(options.body).content.parts[0].text;
+    return { ok: true, status: 200, json: async () => ({ embedding: { values: text === 'near-duplicate' ? [0.99, 0.01] : [1, 0] } }) };
+  };
+  db.execute = async statement => {
+    const sql = typeof statement === 'string' ? statement : statement.sql;
+    writes.push({ sql, args: statement.args || [] });
+    if (sql === 'SELECT id, embedding FROM facts') return { rows: saved };
+    if (sql.startsWith('UPDATE facts')) return { rowsAffected: 1 };
+    return { lastInsertRowid: 8 };
+  };
+  try {
+    const result = await saveFact('near-duplicate', 5);
+    assert.deepEqual(result, { id: 3, updated: true });
+    assert.match(writes[1].sql, /^UPDATE facts/);
+    assert.equal(writes[1].args[2], 5);
+  } finally { db.execute = originalExecute; global.fetch = originalFetch; }
+});
+
+test('memory recall ranking combines similarity, importance, and recency', async () => {
+  const originalExecute = db.execute;
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ embedding: { values: [1, 0] } }) });
+  db.execute = async () => ({ rows: [
+    { id: 1, content: 'old important', embedding: '[1,0]', importance: 5, created_at: '2020-01-01' },
+    { id: 2, content: 'new important', embedding: '[1,0]', importance: 5, created_at: new Date().toISOString() },
+    { id: 3, content: 'new low priority', embedding: '[1,0]', importance: 1, created_at: new Date().toISOString() },
+  ] });
+  try {
+    assert.deepEqual(await getRelevantFacts('query', 3), ['new important', 'old important', 'new low priority']);
+  } finally { db.execute = originalExecute; global.fetch = originalFetch; }
 });
 
 test('chat stream route validates, authenticates, and emits text and final SSE events', async t => {
