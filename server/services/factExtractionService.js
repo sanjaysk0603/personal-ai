@@ -1,9 +1,4 @@
-// memory/extract.js
-// Asks Gemini to pull out durable facts worth remembering from a message,
-// e.g. "my birthday is March 3rd" or "I'm learning React Native".
-// Skips one-off/throwaway stuff like "what's the weather today".
-
-const { chat } = require('./gemini');
+const { chat } = require('./geminiService');
 
 const EXTRACT_PROMPT = `You extract durable, worth-remembering facts about the user from their message.
 Rules:
@@ -13,17 +8,14 @@ Rules:
 - If there's nothing worth remembering, return an empty array: []`;
 
 async function extractFacts(userMessage) {
-  const raw = await chat(
-    [{ role: 'user', text: userMessage }],
-    EXTRACT_PROMPT
-  );
+  const raw = await chat([{ role: 'user', text: userMessage }], EXTRACT_PROMPT);
 
   try {
     const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/```$/, '');
     const facts = JSON.parse(cleaned);
     return Array.isArray(facts) ? facts : [];
-  } catch (err) {
-    console.warn('Fact extraction: could not parse response, skipping.', raw);
+  } catch {
+    console.warn('Fact extraction: could not parse response, skipping.');
     return [];
   }
 }

@@ -37,16 +37,17 @@ For every message you send:
 
 ```
 personal-ai/
-├── server/index.js        Starts the server and checks the secret key
-├── routes/chat.js         POST /chat: the main chat logic
-├── memory/
-│   ├── db.js              Database connection and tables
-│   ├── gemini.js          Calls to the Gemini API (chat and embeddings)
-│   ├── retrieval.js       Saving messages and facts, finding relevant facts
-│   ├── extract.js         Extracts lasting facts from a message
-│   └── test-db.js         Quick database connection test
-├── cli.js                 Chat from the terminal
-├── test-gemini.js         Checks that your Gemini key works
+├── server/
+│   ├── config/             Environment configuration and validation
+│   ├── db/                 Turso client, schema, and connection check
+│   ├── middleware/         Shared-secret authentication
+│   ├── routes/             Chat and health endpoints
+│   ├── services/           Chat, Gemini, memory, and fact extraction
+│   ├── utils/              Similarity helpers
+│   ├── app.js              Express application setup
+│   └── index.js            Validates configuration and starts the server
+├── cli.js                  Chat from the terminal
+├── test-gemini.js          Checks that your Gemini key works
 └── package.json
 ```
 
@@ -79,6 +80,7 @@ You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.co
 3. Check that the connections work:
 
    ```bash
+   npm test
    npm run test:gemini
    npm run test:db
    ```

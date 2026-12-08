@@ -6,9 +6,10 @@
   "type": "commonjs",
   "scripts": {
     "test:gemini": "node test-gemini.js",
-    "test:db": "node memory/test-db.js",
-    "start": "node server/index.js",
-    "dev": "node --watch server/index.js"
+    "test:db": "node server/db/test-db.js",
+    "test": "node --test server/test/app.test.js",
+    "start": "node ./server/index.js",
+    "dev": "node --watch ./server/index.js"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",

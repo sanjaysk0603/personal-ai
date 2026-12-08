@@ -1,14 +1,4 @@
-// memory/db.js
-// Connects to a Turso (cloud SQLite) database instead of a local file,
-// so memory survives redeploys and isn't tied to any one machine.
-
-require('dotenv').config();
-const { createClient } = require('@libsql/client');
-
-const db = createClient({
-  url: process.env.TURSO_DATABASE_URL,
-  authToken: process.env.TURSO_AUTH_TOKEN,
-});
+const { db } = require('./client');
 
 async function init() {
   await db.execute(`
@@ -30,4 +20,4 @@ async function init() {
   `);
 }
 
-module.exports = { db, init };
+module.exports = { init };

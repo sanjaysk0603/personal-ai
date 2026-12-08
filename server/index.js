@@ -1,32 +1,26 @@
-// server/index.js
 require('dotenv').config();
-const path = require('node:path');
-const express = require('express');
-const chatRouter = require('../routes/chat');
-const { init } = require('../memory/db');
 
-const app = express();
-app.use(express.json());
-app.use(express.static(path.join(__dirname, '..', 'public')));
+const { getConfig } = require('./config/env');
 
-function requireSecret(req, res, next) {
-  const secret = process.env.API_SECRET;
-  if (!secret || req.headers['x-api-secret'] !== secret) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-  next();
+let config;
+try {
+  config = getConfig();
+} catch (error) {
+  console.error(`Configuration error: ${error.message}`);
+  process.exit(1);
 }
-app.use('/chat', requireSecret, chatRouter);
 
-const PORT = process.env.PORT || 3000;
+const { createApp } = require('./app');
+const { init } = require('./db/schema');
 
 init()
   .then(() => {
-    app.listen(PORT, () => {
-      console.log(`✅ Server running at http://localhost:${PORT}`);
+    const app = createApp(config.apiSecret);
+    app.listen(config.port, () => {
+      console.log(`Server running on port ${config.port}`);
     });
   })
-  .catch(err => {
-    console.error('❌ Failed to initialize database:', err);
+  .catch(error => {
+    console.error('Database initialization failed:', error.message);
     process.exit(1);
   });
