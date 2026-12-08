@@ -52,6 +52,24 @@ test('model checker lists capabilities and checks configured model availability'
   assert.equal(result.configured.embedding.available, true);
 });
 
+test('check-models loads without importing the database client', () => {
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  const scriptPath = require.resolve('../check-models');
+  const modelCheckPath = require.resolve('../utils/modelCheck');
+  delete require.cache[scriptPath];
+  delete require.cache[modelCheckPath];
+  Module._load = function guardedLoad(request, parent, isMain) {
+    if (request.includes('db/client')) throw new Error('Database client must not be loaded by check-models.');
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    assert.doesNotThrow(() => require('../check-models'));
+  } finally {
+    Module._load = originalLoad;
+  }
+});
+
 test('health route is public and reports status', async t => {
   const server = createApp('test-secret').listen(0);
   t.after(() => server.close());

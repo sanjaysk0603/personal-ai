@@ -1,4 +1,5 @@
-const { CHAT_MODEL, EMBED_MODEL } = require('../services/geminiService');
+const CHAT_MODEL = 'gemini-3.1-flash-lite';
+const EMBED_MODEL = 'gemini-embedding-001';
 
 async function checkModels({ apiKey, fallbackModel = '', fetchImpl = globalThis.fetch }) {
   if (!apiKey) throw new Error('GEMINI_API_KEY is missing.');
