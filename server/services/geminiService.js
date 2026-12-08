@@ -145,11 +145,15 @@ function createGeminiClient({
 
   async function streamRequest(body, state, onText) {
     const model = state.selectedModel;
-    const url = modelUrl(model, 'streamGenerateContent') + '&alt=sse';
+    const endpointPath = `/v1beta/models/${model}:streamGenerateContent`;
+    const url = `https://generativelanguage.googleapis.com${endpointPath}?alt=sse&key=${process.env.GEMINI_API_KEY}`;
     const response = await fetchImpl(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
-    if (!response.ok) throw new GeminiApiError(response.status);
+    if (!response.ok) {
+      if (response.status === 404) console.error('Gemini streaming endpoint returned 404', { model, endpoint: `${endpointPath}?alt=sse` });
+      throw new GeminiApiError(response.status);
+    }
     console.info('Gemini response received', { model });
     return readGeminiStream(response, onText);
   }
@@ -181,7 +185,7 @@ function createGeminiClient({
         }
         {
           const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim();
-          if (!fallback || fallback === CHAT_MODEL || !isRetryable(primaryError)) throw new GeminiServiceError(primaryError);
+          if (!fallback || fallback === CHAT_MODEL || (!isRetryable(primaryError) && primaryError.status !== 404)) throw new GeminiServiceError(primaryError);
           state.selectedModel = fallback;
           try { return await streamRequest(body, state, onText); }
           catch (error) { throw new GeminiServiceError(error); }

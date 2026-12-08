@@ -412,7 +412,10 @@ test('Gemini streaming client emits mocked text chunks and returns final metadat
   ].join('');
   const client = createGeminiClient({
     fetchImpl: async url => {
-      assert.match(url, /streamGenerateContent\?key=.*&alt=sse/);
+      const parsed = new URL(url);
+      assert.equal(parsed.pathname, '/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent');
+      assert.equal(parsed.searchParams.get('alt'), 'sse');
+      assert.equal(parsed.searchParams.get('key'), 'test-key');
       return { ok: true, status: 200, body: new ReadableStream({
         start(controller) { controller.enqueue(new TextEncoder().encode(chunks)); controller.close(); },
       }) };
@@ -424,6 +427,38 @@ test('Gemini streaming client emits mocked text chunks and returns final metadat
   assert.equal(result.reply, 'Hello there.');
   assert.deepEqual(result.toolsUsed, []);
   assert.deepEqual(result.sources, []);
+});
+
+test('streaming 404 logs a secret-free path and switches to fallback model', async () => {
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-stream-fallback';
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+  const requests = [];
+  const client = createGeminiClient({
+    fetchImpl: async url => {
+      requests.push(url);
+      if (url.includes('gemini-3.1-flash-lite')) return { ok: false, status: 404 };
+      return { ok: true, body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Fallback works.' }] } }] })}\n\n`));
+          controller.close();
+        },
+      }) };
+    },
+  });
+  try {
+    const result = await client.streamChatWithTools([{ role: 'user', text: 'hello' }], '', () => {});
+    assert.equal(result.reply, 'Fallback works.');
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].includes('gemini-stream-fallback'));
+    assert.equal(logs[0][1].model, 'gemini-3.1-flash-lite');
+    assert.equal(logs[0][1].endpoint, '/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse');
+    assert.equal(JSON.stringify(logs).includes('test-key'), false);
+  } finally {
+    console.error = originalError;
+    delete process.env.GEMINI_FALLBACK_MODEL;
+  }
 });
 
 test('Gemini returns a friendly service error when primary and fallback fail', async () => {
