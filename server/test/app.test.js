@@ -55,6 +55,32 @@ test('chat keeps secret authentication and message validation', async t => {
   assert.equal(invalid.status, 400);
 });
 
+test('memory and profile routes require auth and expose/delete stored facts', async t => {
+  const originalExecute = db.execute;
+  const statements = [];
+  db.execute = async statement => {
+    statements.push(statement);
+    const sql = typeof statement === 'string' ? statement : statement.sql;
+    if (sql.includes('SELECT id, content, importance')) return { rows: [{ id: 7, content: 'Likes tea', importance: 4, createdAt: '2026-01-01' }] };
+    if (sql.includes('SELECT content FROM conversation_summaries')) return { rows: [{ content: 'Prefers tea.' }] };
+    return { rows: [] };
+  };
+  const server = createApp('test-secret').listen(0);
+  t.after(() => { server.close(); db.execute = originalExecute; });
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const unauth = await fetch(`${base}/memories`);
+  assert.equal(unauth.status, 401);
+  const headers = { 'x-api-secret': 'test-secret' };
+  const memories = await fetch(`${base}/memories`, { headers });
+  assert.equal((await memories.json()).memories[0].content, 'Likes tea');
+  const profile = await fetch(`${base}/profile`, { headers });
+  assert.deepEqual(await profile.json(), { summary: 'Prefers tea.', facts: ['Likes tea'] });
+  const deleted = await fetch(`${base}/memories/7`, { method: 'DELETE', headers });
+  assert.deepEqual(await deleted.json(), { deleted: true });
+  assert.ok(statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM facts')));
+});
+
 test('Gemini failures return a short friendly JSON error without provider details', async t => {
   const originalError = console.error;
   const logs = [];
