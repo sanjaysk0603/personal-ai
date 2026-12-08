@@ -81,21 +81,27 @@ function createGeminiClient({
   async function chatRequest(body, state = { selectedModel: CHAT_MODEL }) {
     if (state.selectedModel !== CHAT_MODEL) {
       try {
-        return await requestOnce(modelUrl(state.selectedModel, 'generateContent'), body);
+        const data = await requestOnce(modelUrl(state.selectedModel, 'generateContent'), body);
+        console.info('Gemini response received', { model: state.selectedModel });
+        return data;
       } catch (error) {
         throw new GeminiServiceError(error);
       }
     }
 
     try {
-      return await requestWithRetry(modelUrl(CHAT_MODEL, 'generateContent'), body);
+      const data = await requestWithRetry(modelUrl(CHAT_MODEL, 'generateContent'), body);
+      console.info('Gemini response received', { model: CHAT_MODEL });
+      return data;
     } catch (primaryError) {
       const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim();
       if (!fallbackModel || fallbackModel === CHAT_MODEL) throw new GeminiServiceError(primaryError);
 
       state.selectedModel = fallbackModel;
       try {
-        return await requestOnce(modelUrl(fallbackModel, 'generateContent'), body);
+        const data = await requestOnce(modelUrl(fallbackModel, 'generateContent'), body);
+        console.info('Gemini response received', { model: fallbackModel });
+        return data;
       } catch (fallbackError) {
         throw new GeminiServiceError(fallbackError);
       }

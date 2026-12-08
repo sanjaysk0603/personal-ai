@@ -329,6 +329,36 @@ test('Gemini retries chat, then uses the configured fallback model once', async 
   }
 });
 
+test('Gemini tool loop falls back after primary retries and keeps using fallback', async () => {
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
+  const originalFetch = global.fetch;
+  const originalInfo = console.info;
+  const modelsLogged = [];
+  const requests = [];
+  console.info = (message, details) => modelsLogged.push(details.model);
+  global.fetch = async url => {
+    requests.push(url);
+    if (url.includes('gemini-3.1-flash-lite')) return { ok: false, status: 503, json: async () => ({}) };
+    const functionTurn = requests.filter(requestUrl => requestUrl.includes('gemini-test-fallback')).length;
+    const content = functionTurn === 1
+      ? { role: 'model', parts: [{ functionCall: { name: 'calculator', args: { expression: '2 + 2' } } }] }
+      : { role: 'model', parts: [{ text: '4' }] };
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content }] }) };
+  };
+  try {
+    const client = createGeminiClient({ fetchImpl: global.fetch, sleep: async () => {}, random: () => 0 });
+    const result = await client.chatWithTools([{ role: 'user', text: 'What is 2+2?' }]);
+    assert.equal(result.reply, '4');
+    assert.equal(requests.filter(url => url.includes('gemini-3.1-flash-lite')).length, 3);
+    assert.equal(requests.filter(url => url.includes('gemini-test-fallback')).length, 2);
+    assert.deepEqual(modelsLogged, ['gemini-test-fallback', 'gemini-test-fallback']);
+  } finally {
+    global.fetch = originalFetch;
+    console.info = originalInfo;
+    delete process.env.GEMINI_FALLBACK_MODEL;
+  }
+});
+
 test('Gemini returns a friendly service error when primary and fallback fail', async () => {
   process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
   const calls = [];
