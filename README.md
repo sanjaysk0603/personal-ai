@@ -20,7 +20,7 @@ For every message you send:
 1. The server turns your message into an embedding and searches the saved facts for the 5 most similar ones.
 2. It loads the last 8 messages of the conversation.
 3. It builds a prompt from the system instructions, the relevant memories, the recent messages, and your new message.
-4. Gemini writes the reply, and the server sends it back.
+4. Gemini can call enabled tools for current web results, calculations, the current date and time, notes, or reminders, then writes the reply.
 5. In the background, the server saves the exchange and asks Gemini to extract any lasting facts from your message. New facts are embedded and stored.
 
 ## Tech stack
@@ -42,7 +42,8 @@ personal-ai/
 │   ├── db/                 Turso client, schema, and connection check
 │   ├── middleware/         Shared-secret authentication
 │   ├── routes/             Chat and health endpoints
-│   ├── services/           Chat, Gemini, memory, and fact extraction
+│   ├── services/           Chat, Gemini, memory, fact extraction, and tool loop
+│   ├── tools/              One module per tool, discovered by the registry
 │   ├── utils/              Similarity helpers
 │   ├── app.js              Express application setup
 │   └── index.js            Validates configuration and starts the server
@@ -53,7 +54,7 @@ personal-ai/
 
 ## Setup
 
-You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.com/app/apikey), and a free [Turso](https://turso.tech) database.
+You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.com/app/apikey), and a free [Turso](https://turso.tech) database. Web search is optional and uses a free [Tavily API key](https://www.tavily.com/).
 
 1. Install the dependencies:
 
@@ -65,6 +66,7 @@ You need Node.js 18 or newer, a free [Gemini API key](https://aistudio.google.co
 
    ```
    GEMINI_API_KEY=your_gemini_key
+   TAVILY_API_KEY=your_tavily_key
    TURSO_DATABASE_URL=libsql://your-database-name.turso.io
    TURSO_AUTH_TOKEN=your_turso_token
    API_SECRET=a_long_random_string
@@ -111,8 +113,14 @@ Body:
 Response:
 
 ```json
-{ "reply": "That's a great goal! ..." }
+{
+  "reply": "That's a great goal! ...",
+  "toolsUsed": [],
+  "sources": []
+}
 ```
+
+If `TAVILY_API_KEY` is not configured, web search is omitted from the model's available tools. The free Tavily plan has a monthly request limit and stops requests when its credits run out.
 
 Requests without the correct secret get a `401 Unauthorized` response.
 
@@ -131,7 +139,7 @@ The server is deployed on Render's free tier:
 
 - Build command: `npm install`
 - Start command: `npm start`
-- Environment variables: `GEMINI_API_KEY`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `API_SECRET`
+- Environment variables: `GEMINI_API_KEY`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `API_SECRET`; `TAVILY_API_KEY` is optional
 
 Render's free tier sleeps after a period of inactivity, so the first request after a quiet spell can take up to a minute. Memory is stored in Turso, so nothing is lost when the server sleeps or redeploys.
 
@@ -140,7 +148,7 @@ Render's free tier sleeps after a period of inactivity, so the first request aft
 - It is built for one user and uses a single shared secret, not user accounts.
 - Memory search compares the question against every saved fact in the server's code. This is fine for a personal assistant but would not scale to a large number of facts.
 - Facts are not de-duplicated yet, so similar facts can pile up over time.
-- The assistant can only chat. It has no tools such as web search yet.
+- Reminders are stored for retrieval; this backend does not send notifications.
 
 ## Ideas for the future
 

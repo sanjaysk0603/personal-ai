@@ -1,8 +1,9 @@
-const { chat } = require('./geminiService');
+const { chatWithTools } = require('./geminiService');
 const { saveMessage, getRecentMessages, saveFact, getRelevantFacts } = require('./memoryService');
 const { extractFacts } = require('./factExtractionService');
 
 const SYSTEM_PROMPT = "You are Sanjay's personal AI assistant. You are helpful, direct, and remember things about him across conversations. Use the relevant memories provided to personalize your answers, but don't force them in if irrelevant.";
+const TOOL_USAGE_PROMPT = 'Use available tools when they help answer the user. Use web_search for current information, get_current_datetime to resolve dates in Asia/Kolkata, and calculator for arithmetic. Save notes or create reminders only when the user asks you to remember something or set a reminder.';
 
 async function sendChatMessage(message) {
   const [relevantFacts, recentMessages] = await Promise.all([
@@ -10,7 +11,7 @@ async function sendChatMessage(message) {
     getRecentMessages(8),
   ]);
 
-  let systemInstruction = SYSTEM_PROMPT;
+  let systemInstruction = `${SYSTEM_PROMPT}\n\n${TOOL_USAGE_PROMPT}`;
   if (relevantFacts.length > 0) {
     systemInstruction += `\n\nRelevant things you know about Sanjay:\n- ${relevantFacts.join('\n- ')}`;
   }
@@ -21,7 +22,8 @@ async function sendChatMessage(message) {
   }));
   history.push({ role: 'user', text: message });
 
-  const reply = await chat(history, systemInstruction);
+  const result = await chatWithTools(history, systemInstruction);
+  const { reply } = result;
   await saveMessage('user', message);
   await saveMessage('assistant', reply);
 
@@ -29,7 +31,7 @@ async function sendChatMessage(message) {
     .then(facts => Promise.all(facts.map(saveFact)))
     .catch(error => console.warn('Fact extraction/save failed:', error.message));
 
-  return reply;
+  return { reply, toolsUsed: result.toolsUsed, sources: result.sources };
 }
 
 module.exports = { sendChatMessage };

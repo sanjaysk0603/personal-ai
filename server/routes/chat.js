@@ -10,8 +10,8 @@ router.post('/', async (req, res) => {
   }
 
   try {
-    const reply = await sendChatMessage(message);
-    return res.json({ reply });
+    const result = await sendChatMessage(message);
+    return res.json(result);
   } catch (error) {
     console.error('Chat error:', error.message);
     return res.status(500).json({ error: 'Something went wrong.', details: error.message });
