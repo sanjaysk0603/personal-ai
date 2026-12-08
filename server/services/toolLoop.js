@@ -79,10 +79,17 @@ function serializeToolResult(result) {
 async function runToolLoop({ contents, tools, generate, execute, maxIterations = MAX_TOOL_ITERATIONS }) {
   const toolsUsed = new Set();
   const sources = new Map();
+  const usage = { promptTokens: 0, outputTokens: 0, totalTokens: 0, thinkingTokens: 0, model: '' };
   let finalText = '';
 
   for (let iteration = 0; iteration < maxIterations; iteration += 1) {
     const data = await generate(contents, tools);
+    const metadata = data.usageMetadata || {};
+    usage.promptTokens += Number(metadata.promptTokenCount || 0);
+    usage.thinkingTokens += Number(metadata.thoughtsTokenCount || 0);
+    usage.outputTokens += Number(metadata.candidatesTokenCount || 0) + Number(metadata.thoughtsTokenCount || 0);
+    usage.totalTokens += Number(metadata.totalTokenCount ?? (Number(metadata.promptTokenCount || 0) + Number(metadata.candidatesTokenCount || 0) + Number(metadata.thoughtsTokenCount || 0)));
+    if (data._model) usage.model = data._model;
     const candidate = data.candidates?.[0];
     const modelContent = candidate?.content;
     const parts = modelContent?.parts || [];
@@ -92,7 +99,7 @@ async function runToolLoop({ contents, tools, generate, execute, maxIterations =
 
     finalText = getText(parts);
     if (functionCalls.length === 0) {
-      return { reply: finalText, toolsUsed: [...toolsUsed], sources: [...sources.values()] };
+      return { reply: finalText, toolsUsed: [...toolsUsed], sources: [...sources.values()], usage: publicUsage(usage) };
     }
 
     if (modelContent) contents.push(modelContent);
@@ -126,7 +133,12 @@ async function runToolLoop({ contents, tools, generate, execute, maxIterations =
     reply: finalText || 'I could not finish the request within the five tool-call limit.',
     toolsUsed: [...toolsUsed],
     sources: [...sources.values()],
+    usage: publicUsage(usage),
   };
+}
+
+function publicUsage(usage) {
+  return { promptTokens: usage.promptTokens, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens, model: usage.model };
 }
 
 module.exports = { MAX_TOOL_ITERATIONS, runToolLoop };

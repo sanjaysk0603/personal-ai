@@ -50,11 +50,13 @@ async function readGeminiStream(response, onText) {
   const decoder = new TextDecoder();
   let buffer = '';
   const parts = [];
+  let usageMetadata = {};
   const processEvent = line => {
     if (!line.startsWith('data:')) return;
     const payload = line.slice(5).trim();
     if (!payload || payload === '[DONE]') return;
     const item = JSON.parse(payload);
+    if (item.usageMetadata) usageMetadata = item.usageMetadata;
     for (const part of item.candidates?.[0]?.content?.parts || []) {
       if (typeof part.text === 'string') {
         parts.push({ text: part.text });
@@ -76,7 +78,7 @@ async function readGeminiStream(response, onText) {
     if (error instanceof GeminiApiError) throw error;
     throw new GeminiApiError(response.status);
   }
-  return { candidates: [{ content: { role: 'model', parts } }] };
+  return { candidates: [{ content: { role: 'model', parts } }], usageMetadata };
 }
 
 function createGeminiClient({
@@ -127,6 +129,7 @@ function createGeminiClient({
       try {
         const data = await requestOnce(modelUrl(state.selectedModel, 'generateContent'), body);
         logger.info({ model: state.selectedModel }, 'Gemini response received');
+        data._model = state.selectedModel;
         return data;
       } catch (error) {
         throw new GeminiServiceError(error);
@@ -136,6 +139,7 @@ function createGeminiClient({
     try {
       const data = await requestWithRetry(modelUrl(CHAT_MODEL, 'generateContent'), body);
       logger.info({ model: CHAT_MODEL }, 'Gemini response received');
+      data._model = CHAT_MODEL;
       return data;
     } catch (primaryError) {
       const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim();
@@ -145,6 +149,7 @@ function createGeminiClient({
       try {
         const data = await requestOnce(modelUrl(fallbackModel, 'generateContent'), body);
         logger.info({ model: fallbackModel }, 'Gemini response received');
+        data._model = fallbackModel;
         return data;
       } catch (fallbackError) {
         throw new GeminiServiceError(fallbackError);
@@ -164,7 +169,9 @@ function createGeminiClient({
       throw new GeminiApiError(response.status);
     }
     logger.info({ model }, 'Gemini response received');
-    return readGeminiStream(response, onText);
+    const data = await readGeminiStream(response, onText);
+    data._model = model;
+    return data;
   }
 
   async function streamChatWithTools(messages, systemInstruction, onText) {

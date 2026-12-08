@@ -50,6 +50,7 @@ flowchart LR
 | `RATE_LIMIT_WINDOW_MS` | No | Rate-limit window in milliseconds |
 | `CHAT_RATE_LIMIT_MAX` | No | Chat requests per IP per window |
 | `STREAM_RATE_LIMIT_MAX` | No | Stream requests per IP per window |
+| `DAILY_TOKEN_BUDGET` | No | Token usage percentage budget; defaults to 1,000,000 (percentage remains null until explicitly configured) |
 
 ## API reference
 
@@ -109,6 +110,14 @@ Returns a compact profile summary and saved facts.
 
 ```sh
 curl http://localhost:3000/profile -H 'x-api-secret: YOUR_SECRET'
+```
+
+### `GET /usage`
+
+Returns today's and all-time token totals, request count, configured daily budget, and budget percentage. Today's window starts at midnight America/Los_Angeles.
+
+```sh
+curl http://localhost:3000/usage -H 'x-api-secret: YOUR_SECRET'
 ```
 
 ## Render deployment notes

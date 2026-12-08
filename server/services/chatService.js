@@ -1,5 +1,5 @@
 const { chatWithTools, streamChatWithTools } = require('./geminiService');
-const { saveMessage, getRecentMessages, saveFact, getRelevantFacts, getConversationSummary, summarizeOlderConversation } = require('./memoryService');
+const { saveMessage, getRecentMessages, saveFact, getRelevantFacts, getConversationSummary, summarizeOlderConversation, saveUsage } = require('./memoryService');
 const { extractFacts } = require('./factExtractionService');
 const { logger } = require('../utils/logger');
 
@@ -29,13 +29,14 @@ async function sendChatMessage(message) {
   const { reply } = result;
   await saveMessage('user', message);
   await saveMessage('assistant', reply);
+  await saveUsage(result.usage);
   await summarizeOlderConversation().catch(error => logger.warn({ errorName: error.name }, 'Conversation summarization failed'));
 
   extractFacts(message)
     .then(facts => Promise.all(facts.map(fact => saveFact(fact.content, fact.importance))))
     .catch(error => logger.warn({ errorName: error.name }, 'Fact extraction/save failed'));
 
-  return { reply, toolsUsed: result.toolsUsed, sources: result.sources };
+  return { reply, toolsUsed: result.toolsUsed, sources: result.sources, usage: result.usage };
 }
 
 async function streamChatMessage(message, onText) {
@@ -50,10 +51,11 @@ async function streamChatMessage(message, onText) {
   const result = await streamChatWithTools(history, systemInstruction, onText);
   await saveMessage('user', message);
   await saveMessage('assistant', result.reply);
+  await saveUsage(result.usage);
   await summarizeOlderConversation().catch(error => logger.warn({ errorName: error.name }, 'Conversation summarization failed'));
   extractFacts(message).then(facts => Promise.all(facts.map(fact => saveFact(fact.content, fact.importance))))
     .catch(error => logger.warn({ errorName: error.name }, 'Fact extraction/save failed'));
-  return { toolsUsed: result.toolsUsed, sources: result.sources };
+  return { toolsUsed: result.toolsUsed, sources: result.sources, usage: result.usage };
 }
 
 module.exports = { sendChatMessage, streamChatMessage };

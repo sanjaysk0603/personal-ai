@@ -8,6 +8,8 @@ process.env.GEMINI_API_KEY = 'test-key';
 
 const { checkModels } = require('../utils/modelCheck');
 const { saveFact, getRelevantFacts } = require('../services/memoryService');
+const { getUsageStats, losAngelesMidnight } = require('../services/memoryService');
+const { saveUsage } = require('../services/memoryService');
 const { createApp } = require('../app');
 const { secretMatches } = require('../middleware/requireSecret');
 const { db } = require('../db/client');
@@ -164,6 +166,54 @@ test('memory recall ranking combines similarity, importance, and recency', async
   try {
     assert.deepEqual(await getRelevantFacts('query', 3), ['new important', 'old important', 'new low priority']);
   } finally { db.execute = originalExecute; global.fetch = originalFetch; }
+});
+
+test('usage stats calculate budget percent and Los Angeles day boundary', async () => {
+  const originalExecute = db.execute;
+  db.execute = async () => ({ rows: [{ today: 250, all_time: 925, requests_today: 3 }] });
+  try {
+    const stats = await getUsageStats(1000, true);
+    assert.equal(stats.todayTotalTokens, 250);
+    assert.equal(stats.allTimeTotalTokens, 925);
+    assert.equal(stats.requestsToday, 3);
+    assert.equal(stats.percentUsedToday, 25);
+    assert.equal((await getUsageStats(1000000, false)).percentUsedToday, null);
+    assert.equal(losAngelesMidnight(new Date('2026-12-08T20:00:00Z')), '2026-12-08T08:00:00.000Z');
+  } finally { db.execute = originalExecute; }
+});
+
+test('GET /usage is authenticated and returns token totals and budget percent', async t => {
+  const originalExecute = db.execute;
+  process.env.DAILY_TOKEN_BUDGET = '2000';
+  db.execute = async () => ({ rows: [{ today: 500, all_time: 1200, requests_today: 2 }] });
+  const server = createApp('usage-secret').listen(0);
+  t.after(() => { server.close(); db.execute = originalExecute; delete process.env.DAILY_TOKEN_BUDGET; });
+  await new Promise(resolve => server.once('listening', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/usage`;
+  assert.equal((await fetch(url)).status, 401);
+  const response = await fetch(url, { headers: { 'x-api-secret': 'usage-secret' } });
+  assert.deepEqual(await response.json(), {
+    todayTotalTokens: 500, allTimeTotalTokens: 1200, requestsToday: 2,
+    dailyTokenBudget: 2000, percentUsedToday: 25,
+  });
+});
+
+test('startup schema creates usage log and messages persist usage counts', async () => {
+  const { init } = require('../db/schema');
+  const originalExecute = db.execute;
+  const statements = [];
+  db.execute = async statement => {
+    statements.push(statement);
+    if (statement === 'PRAGMA table_info(facts)') return { rows: [{ name: 'importance' }] };
+    return { rows: [] };
+  };
+  try {
+    await init();
+    await saveUsage({ model: 'gemini-test', promptTokens: 10, outputTokens: 4, totalTokens: 14 });
+    assert.ok(statements.some(sql => String(sql).includes('CREATE TABLE IF NOT EXISTS usage_log')));
+    const insert = statements.find(item => typeof item === 'object' && item.sql.startsWith('INSERT INTO usage_log'));
+    assert.deepEqual(insert.args, ['gemini-test', 10, 4, 14]);
+  } finally { db.execute = originalExecute; }
 });
 
 test('chat stream route validates, authenticates, and emits text and final SSE events', async t => {
@@ -400,6 +450,27 @@ test('Gemini chat sends tool declarations and completes a function call turn', a
   }
 });
 
+test('tool-loop response adds usage metadata across mocked Gemini calls', async () => {
+  const originalFetch = global.fetch;
+  let request = 0;
+  global.fetch = async () => {
+    request += 1;
+    const content = request === 1
+      ? { role: 'model', parts: [{ functionCall: { name: 'calculator', args: { expression: '3 * 4' } } }] }
+      : { role: 'model', parts: [{ text: '12' }] };
+    const usageMetadata = request === 1
+      ? { promptTokenCount: 20, candidatesTokenCount: 3, thoughtsTokenCount: 2, totalTokenCount: 25 }
+      : { promptTokenCount: 30, candidatesTokenCount: 4, thoughtsTokenCount: 1, totalTokenCount: 35 };
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content }], usageMetadata }) };
+  };
+  try {
+    const { chatWithTools } = require('../services/geminiService');
+    const result = await chatWithTools([{ role: 'user', text: '3 times 4' }]);
+    assert.equal(request, 2);
+    assert.deepEqual(result.usage, { promptTokens: 50, outputTokens: 10, totalTokens: 60, model: 'gemini-3.1-flash-lite' });
+  } finally { global.fetch = originalFetch; }
+});
+
 test('Gemini retries embedding requests three times with exponential jitter', async () => {
   const statuses = [429, 503, 200];
   const delays = [];
@@ -516,7 +587,7 @@ test('Gemini tool loop falls back after primary retries and keeps using fallback
 test('Gemini streaming client emits mocked text chunks and returns final metadata', async () => {
   const chunks = [
     `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Hello ' }] } }] })}\n\n`,
-    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'there.' }] } }] })}\n\n`,
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'there.' }] } }], usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 2, thoughtsTokenCount: 1, totalTokenCount: 11 } })}\n\n`,
   ].join('');
   const client = createGeminiClient({
     fetchImpl: async url => {
@@ -535,6 +606,7 @@ test('Gemini streaming client emits mocked text chunks and returns final metadat
   assert.equal(result.reply, 'Hello there.');
   assert.deepEqual(result.toolsUsed, []);
   assert.deepEqual(result.sources, []);
+  assert.deepEqual(result.usage, { promptTokens: 8, outputTokens: 3, totalTokens: 11, model: 'gemini-3.1-flash-lite' });
 });
 
 test('streaming 404 logs a secret-free path and switches to fallback model', async () => {

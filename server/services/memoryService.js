@@ -112,4 +112,41 @@ async function summarizeOlderConversation(threshold = 40, retainRecent = 8) {
   });
 }
 
-module.exports = { saveMessage, getRecentMessages, saveFact, getRelevantFacts, listMemories, deleteMemory, forgetMemories, getProfile, getConversationSummary, summarizeOlderConversation };
+async function saveUsage(usage) {
+  if (!usage) return;
+  await db.execute({
+    sql: 'INSERT INTO usage_log (model, prompt_tokens, output_tokens, total_tokens) VALUES (?, ?, ?, ?)',
+    args: [usage.model || 'unknown', usage.promptTokens || 0, usage.outputTokens || 0, usage.totalTokens || 0],
+  });
+}
+
+function losAngelesMidnight(now = new Date()) {
+  const dateParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit', timeZoneName: 'longOffset' }).formatToParts(now);
+  const date = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
+  const [, sign, hours, minutes = '0'] = date.timeZoneName.match(/GMT([+-])(\d{2}):(\d{2})/) || [];
+  const offsetMinutes = (Number(hours || 0) * 60 + Number(minutes)) * (sign === '-' ? -1 : 1);
+  return new Date(Date.UTC(Number(date.year), Number(date.month) - 1, Number(date.day)) - offsetMinutes * 60000).toISOString();
+}
+
+async function getUsageStats(dailyTokenBudget, percentEnabled) {
+  const midnight = losAngelesMidnight();
+  const result = await db.execute({
+    sql: `SELECT
+      COALESCE(SUM(CASE WHEN timestamp >= ? THEN total_tokens ELSE 0 END), 0) AS today,
+      COALESCE(SUM(total_tokens), 0) AS all_time,
+      COALESCE(SUM(CASE WHEN timestamp >= ? THEN 1 ELSE 0 END), 0) AS requests_today
+      FROM usage_log`,
+    args: [midnight, midnight],
+  });
+  const row = result.rows[0] || {};
+  const today = Number(row.today || 0);
+  return {
+    todayTotalTokens: today,
+    allTimeTotalTokens: Number(row.all_time || 0),
+    requestsToday: Number(row.requests_today || 0),
+    dailyTokenBudget,
+    percentUsedToday: percentEnabled && dailyTokenBudget > 0 ? Math.round((today / dailyTokenBudget) * 10000) / 100 : null,
+  };
+}
+
+module.exports = { saveMessage, getRecentMessages, saveFact, getRelevantFacts, listMemories, deleteMemory, forgetMemories, getProfile, getConversationSummary, summarizeOlderConversation, saveUsage, getUsageStats, losAngelesMidnight };

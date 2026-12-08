@@ -1,5 +1,6 @@
 const express = require('express');
 const { listMemories, deleteMemory, forgetMemories, getProfile } = require('../services/memoryService');
+const { getUsageStats } = require('../services/memoryService');
 const { z } = require('zod');
 const forgetBody = z.object({ query: z.string().trim().min(1).max(20000) });
 
@@ -19,6 +20,13 @@ router.post('/memories/forget', async (req, res, next) => {
 });
 router.get('/profile', async (req, res, next) => {
   try { return res.json(await getProfile()); } catch (error) { return next(error); }
+});
+router.get('/usage', async (req, res, next) => {
+  try {
+    const configured = Boolean(process.env.DAILY_TOKEN_BUDGET?.trim());
+    const budget = configured ? Number(process.env.DAILY_TOKEN_BUDGET) : 1000000;
+    return res.json(await getUsageStats(budget, configured));
+  } catch (error) { return next(error); }
 });
 
 module.exports = router;

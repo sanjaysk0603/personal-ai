@@ -31,6 +31,8 @@ function getConfig(env = process.env) {
     rateLimitWindowMs: integerSetting('RATE_LIMIT_WINDOW_MS', 60000, 1000, 3600000),
     chatRateLimitMax: integerSetting('CHAT_RATE_LIMIT_MAX', 30, 1, 10000),
     streamRateLimitMax: integerSetting('STREAM_RATE_LIMIT_MAX', 5, 1, 10000),
+    dailyTokenBudget: integerSetting('DAILY_TOKEN_BUDGET', 1000000, 1, Number.MAX_SAFE_INTEGER),
+    dailyTokenBudgetConfigured: Boolean(env.DAILY_TOKEN_BUDGET?.trim()),
   };
 }
 
