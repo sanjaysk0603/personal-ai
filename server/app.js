@@ -1,15 +1,38 @@
 const express = require('express');
+const helmet = require('helmet');
+const cors = require('cors');
+const { rateLimit } = require('express-rate-limit');
+const { logger } = require('./utils/logger');
 const { createChatRouter } = require('./routes/chat');
 const healthRouter = require('./routes/health');
 const { requireSecret } = require('./middleware/requireSecret');
 const memoriesRouter = require('./routes/memories');
 
-function createApp(apiSecret, chatService, chatStreamService) {
+function createApp(apiSecret, chatService, chatStreamService, options = {}) {
   const app = express();
-  app.use(express.json());
+  app.use(helmet());
+  const origins = options.corsOrigins ?? (process.env.CORS_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean);
+  app.use(cors({ origin(origin, callback) {
+    if (!origin || origins.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  } }));
+  app.use(express.json({ limit: '32kb' }));
   app.use('/health', healthRouter);
-  app.use('/chat', requireSecret(apiSecret), createChatRouter(chatService, chatStreamService));
+  const windowMs = options.rateLimitWindowMs || Number(process.env.RATE_LIMIT_WINDOW_MS) || 60000;
+  const limiter = max => rateLimit({ windowMs, limit: max, standardHeaders: 'draft-8', legacyHeaders: false, handler: (req, res) => res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.' } }) });
+  const chatRouter = createChatRouter(chatService, chatStreamService, {
+    chatLimiter: limiter(options.chatRateLimitMax || Number(process.env.CHAT_RATE_LIMIT_MAX) || 30),
+    streamLimiter: limiter(options.streamRateLimitMax || Number(process.env.STREAM_RATE_LIMIT_MAX) || 5),
+  });
+  app.use('/chat', requireSecret(apiSecret), chatRouter);
   app.use(requireSecret(apiSecret), memoriesRouter);
+  app.use((req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found.' } }));
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status === 400 ? 400 : 500;
+    logger.error({ err: { name: error.name, message: error.message, status } }, 'Request failed');
+    return res.status(status).json({ error: { code: status === 400 ? 'INVALID_JSON' : 'INTERNAL_ERROR', message: status === 400 ? 'Invalid JSON request body.' : 'Something went wrong.' } });
+  });
   return app;
 }
 

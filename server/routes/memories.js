@@ -1,5 +1,7 @@
 const express = require('express');
 const { listMemories, deleteMemory, forgetMemories, getProfile } = require('../services/memoryService');
+const { z } = require('zod');
+const forgetBody = z.object({ query: z.string().trim().min(1).max(20000) });
 
 const router = express.Router();
 router.get('/memories', async (req, res, next) => {
@@ -7,12 +9,13 @@ router.get('/memories', async (req, res, next) => {
 });
 router.delete('/memories/:id', async (req, res, next) => {
   const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid memory id.' });
+  if (!z.coerce.number().int().positive().safeParse(req.params.id).success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid memory id.' } });
   try { await deleteMemory(id); return res.json({ deleted: true }); } catch (error) { return next(error); }
 });
 router.post('/memories/forget', async (req, res, next) => {
-  if (typeof req.body?.query !== 'string' || !req.body.query.trim()) return res.status(400).json({ error: 'Missing "query" string in request body.' });
-  try { return res.json({ deleted: await forgetMemories(req.body.query) }); } catch (error) { return next(error); }
+  const parsed = forgetBody.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'query must be a non-empty string.' } });
+  try { return res.json({ deleted: await forgetMemories(parsed.data.query) }); } catch (error) { return next(error); }
 });
 router.get('/profile', async (req, res, next) => {
   try { return res.json(await getProfile()); } catch (error) { return next(error); }

@@ -7,6 +7,7 @@ const FRIENDLY_ERROR = 'I am having trouble responding right now. Please try aga
 
 const { getToolDefinitions, executeTool } = require('../tools');
 const { runToolLoop } = require('./toolLoop');
+const { logger } = require('../utils/logger');
 
 class GeminiApiError extends Error {
   constructor(status) {
@@ -117,7 +118,7 @@ function createGeminiClient({
     if (state.selectedModel !== CHAT_MODEL) {
       try {
         const data = await requestOnce(modelUrl(state.selectedModel, 'generateContent'), body);
-        console.info('Gemini response received', { model: state.selectedModel });
+        logger.info({ model: state.selectedModel }, 'Gemini response received');
         return data;
       } catch (error) {
         throw new GeminiServiceError(error);
@@ -126,7 +127,7 @@ function createGeminiClient({
 
     try {
       const data = await requestWithRetry(modelUrl(CHAT_MODEL, 'generateContent'), body);
-      console.info('Gemini response received', { model: CHAT_MODEL });
+      logger.info({ model: CHAT_MODEL }, 'Gemini response received');
       return data;
     } catch (primaryError) {
       const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim();
@@ -135,7 +136,7 @@ function createGeminiClient({
       state.selectedModel = fallbackModel;
       try {
         const data = await requestOnce(modelUrl(fallbackModel, 'generateContent'), body);
-        console.info('Gemini response received', { model: fallbackModel });
+        logger.info({ model: fallbackModel }, 'Gemini response received');
         return data;
       } catch (fallbackError) {
         throw new GeminiServiceError(fallbackError);
@@ -151,10 +152,10 @@ function createGeminiClient({
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     if (!response.ok) {
-      if (response.status === 404) console.error('Gemini streaming endpoint returned 404', { model, endpoint: `${endpointPath}?alt=sse` });
+      if (response.status === 404) logger.error({ model, endpoint: `${endpointPath}?alt=sse`, status: 404 }, 'Gemini streaming endpoint returned 404');
       throw new GeminiApiError(response.status);
     }
-    console.info('Gemini response received', { model });
+    logger.info({ model }, 'Gemini response received');
     return readGeminiStream(response, onText);
   }
 

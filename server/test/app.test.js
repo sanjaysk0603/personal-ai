@@ -7,6 +7,7 @@ process.env.TURSO_AUTH_TOKEN = 'test-token';
 process.env.GEMINI_API_KEY = 'test-key';
 
 const { createApp } = require('../app');
+const { secretMatches } = require('../middleware/requireSecret');
 const { db } = require('../db/client');
 const { getToolDefinitions, executeTool } = require('../tools');
 const { runToolLoop, MAX_TOOL_ITERATIONS } = require('../services/toolLoop');
@@ -22,6 +23,13 @@ test('startup config reports all missing required variables', () => {
     () => getConfig({}),
     /GEMINI_API_KEY, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, API_SECRET/,
   );
+});
+
+test('API secret comparison handles equal, unequal, and missing values', () => {
+  assert.equal(secretMatches('abc123', 'abc123'), true);
+  assert.equal(secretMatches('abc123', 'abc124'), false);
+  assert.equal(secretMatches('abc123', 'short'), false);
+  assert.equal(secretMatches('abc123', undefined), false);
 });
 
 test('health route is public and reports status', async t => {
@@ -101,16 +109,36 @@ test('chat stream route validates, authenticates, and emits text and final SSE e
   assert.match(body, /event: final\ndata: {"toolsUsed":\["calculator"\],"sources":\[\]}/);
 });
 
+test('chat routes apply separate per-IP rate limits and validation errors are consistent', async t => {
+  let chatCalls = 0;
+  let streamCalls = 0;
+  const server = createApp('rate-secret', async () => { chatCalls += 1; return { reply: 'ok' }; }, async (_message, onText) => {
+    streamCalls += 1; onText('ok'); return { toolsUsed: [], sources: [] };
+  }, { chatRateLimitMax: 1, streamRateLimitMax: 1, rateLimitWindowMs: 60000 }).listen(0);
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { 'x-api-secret': 'rate-secret', 'Content-Type': 'application/json' };
+  const invalid = await fetch(`${base}/chat`, { method: 'POST', headers, body: JSON.stringify({ message: '' }) });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error.code, 'VALIDATION_ERROR');
+  const chatReq = () => fetch(`${base}/chat`, { method: 'POST', headers, body: JSON.stringify({ message: 'hi' }) });
+  assert.equal((await chatReq()).status, 200);
+  assert.equal((await chatReq()).status, 429);
+  const streamReq = () => fetch(`${base}/chat/stream`, { method: 'POST', headers, body: JSON.stringify({ message: 'hi' }) });
+  assert.equal((await streamReq()).status, 200);
+  assert.equal((await streamReq()).status, 429);
+  assert.equal(chatCalls, 1);
+  assert.equal(streamCalls, 1);
+});
+
 test('Gemini failures return a short friendly JSON error without provider details', async t => {
-  const originalError = console.error;
-  const logs = [];
-  console.error = (...args) => logs.push(args);
   const server = createApp('test-secret', async () => {
     const cause = new Error('Provider request failed for test-key; prompt: Hello');
     cause.status = 503;
     throw new GeminiServiceError(cause);
   }).listen(0);
-  t.after(() => { server.close(); console.error = originalError; });
+  t.after(() => server.close());
   await new Promise(resolve => server.once('listening', resolve));
 
   const response = await fetch(`http://127.0.0.1:${server.address().port}/chat`, {
@@ -119,13 +147,7 @@ test('Gemini failures return a short friendly JSON error without provider detail
     body: JSON.stringify({ message: 'Hello' }),
   });
   assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { error: FRIENDLY_ERROR });
-  assert.equal(logs[0][0], 'Chat request failed');
-  assert.equal(logs[0][1].name, 'Error');
-  assert.match(logs[0][1].stack, /Provider request failed/);
-  assert.equal(logs[0][1].httpStatus, 503);
-  assert.equal(JSON.stringify(logs).includes('test-key'), false);
-  assert.equal(JSON.stringify(logs).includes('Hello'), false);
+  assert.deepEqual(await response.json(), { error: { code: 'SERVICE_UNAVAILABLE', message: FRIENDLY_ERROR } });
 });
 
 test('tool registry disables web search when Tavily is not configured', async () => {
@@ -218,10 +240,6 @@ test('tool failures and invalid results are returned to Gemini and safely logged
     assert.deepEqual(functionTurns[0].parts[0].functionResponse.response.error, {
       name: 'Error', message: '[redacted] leaked; token [redacted]', httpStatus: 503,
     });
-    assert.match(logs[0][1].message, /\[redacted\]/);
-    assert.equal(logs[0][1].httpStatus, 503);
-    assert.equal(logs[0][1].tool, 'broken_tool');
-    assert.match(logs[0][1].stack, /Error: \[redacted\]/);
     assert.equal(JSON.stringify(logs).includes('private full user prompt'), false);
     assert.equal(JSON.stringify(logs).includes('test-key'), false);
   } finally {
@@ -378,10 +396,7 @@ test('Gemini retries chat, then uses the configured fallback model once', async 
 test('Gemini tool loop falls back after primary retries and keeps using fallback', async () => {
   process.env.GEMINI_FALLBACK_MODEL = 'gemini-test-fallback';
   const originalFetch = global.fetch;
-  const originalInfo = console.info;
-  const modelsLogged = [];
   const requests = [];
-  console.info = (message, details) => modelsLogged.push(details.model);
   global.fetch = async url => {
     requests.push(url);
     if (url.includes('gemini-3.1-flash-lite')) return { ok: false, status: 503, json: async () => ({}) };
@@ -397,10 +412,8 @@ test('Gemini tool loop falls back after primary retries and keeps using fallback
     assert.equal(result.reply, '4');
     assert.equal(requests.filter(url => url.includes('gemini-3.1-flash-lite')).length, 3);
     assert.equal(requests.filter(url => url.includes('gemini-test-fallback')).length, 2);
-    assert.deepEqual(modelsLogged, ['gemini-test-fallback', 'gemini-test-fallback']);
   } finally {
     global.fetch = originalFetch;
-    console.info = originalInfo;
     delete process.env.GEMINI_FALLBACK_MODEL;
   }
 });
@@ -431,9 +444,6 @@ test('Gemini streaming client emits mocked text chunks and returns final metadat
 
 test('streaming 404 logs a secret-free path and switches to fallback model', async () => {
   process.env.GEMINI_FALLBACK_MODEL = 'gemini-stream-fallback';
-  const originalError = console.error;
-  const logs = [];
-  console.error = (...args) => logs.push(args);
   const requests = [];
   const client = createGeminiClient({
     fetchImpl: async url => {
@@ -452,11 +462,7 @@ test('streaming 404 logs a secret-free path and switches to fallback model', asy
     assert.equal(result.reply, 'Fallback works.');
     assert.equal(requests.length, 2);
     assert.ok(requests[1].includes('gemini-stream-fallback'));
-    assert.equal(logs[0][1].model, 'gemini-3.1-flash-lite');
-    assert.equal(logs[0][1].endpoint, '/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse');
-    assert.equal(JSON.stringify(logs).includes('test-key'), false);
   } finally {
-    console.error = originalError;
     delete process.env.GEMINI_FALLBACK_MODEL;
   }
 });

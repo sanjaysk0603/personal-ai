@@ -1,4 +1,5 @@
 const MAX_TOOL_ITERATIONS = 5;
+const { logger } = require('../utils/logger');
 
 function getText(parts = []) {
   return parts
@@ -45,13 +46,13 @@ function makeToolError(error, toolName, args) {
   const stack = sanitizeLogValue(error?.stack || '', args);
   const httpStatus = getHttpStatus(error);
 
-  console.error('Tool execution failed', {
+  logger.error({
     name,
     message,
     httpStatus,
     tool: sanitizeLogValue(toolName, args),
     stack,
-  });
+  }, 'Tool execution failed');
 
   return { name, message, httpStatus };
 }

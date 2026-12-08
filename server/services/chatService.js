@@ -1,6 +1,7 @@
 const { chatWithTools, streamChatWithTools } = require('./geminiService');
 const { saveMessage, getRecentMessages, saveFact, getRelevantFacts, getConversationSummary, summarizeOlderConversation } = require('./memoryService');
 const { extractFacts } = require('./factExtractionService');
+const { logger } = require('../utils/logger');
 
 const SYSTEM_PROMPT = "You are Sanjay's personal AI assistant. You are helpful, direct, and remember things about him across conversations. Use the relevant memories provided to personalize your answers, but don't force them in if irrelevant.";
 const TOOL_USAGE_PROMPT = 'Use available tools when they help answer the user. Use web_search for current information, get_current_datetime to resolve dates in Asia/Kolkata, and calculator for arithmetic. Save notes or create reminders only when the user asks you to remember something or set a reminder.';
@@ -28,11 +29,11 @@ async function sendChatMessage(message) {
   const { reply } = result;
   await saveMessage('user', message);
   await saveMessage('assistant', reply);
-  await summarizeOlderConversation().catch(error => console.warn('Conversation summarization failed:', error.message));
+  await summarizeOlderConversation().catch(error => logger.warn({ errorName: error.name }, 'Conversation summarization failed'));
 
   extractFacts(message)
     .then(facts => Promise.all(facts.map(fact => saveFact(fact.content, fact.importance))))
-    .catch(error => console.warn('Fact extraction/save failed:', error.message));
+    .catch(error => logger.warn({ errorName: error.name }, 'Fact extraction/save failed'));
 
   return { reply, toolsUsed: result.toolsUsed, sources: result.sources };
 }
@@ -49,9 +50,9 @@ async function streamChatMessage(message, onText) {
   const result = await streamChatWithTools(history, systemInstruction, onText);
   await saveMessage('user', message);
   await saveMessage('assistant', result.reply);
-  await summarizeOlderConversation().catch(error => console.warn('Conversation summarization failed:', error.message));
+  await summarizeOlderConversation().catch(error => logger.warn({ errorName: error.name }, 'Conversation summarization failed'));
   extractFacts(message).then(facts => Promise.all(facts.map(fact => saveFact(fact.content, fact.importance))))
-    .catch(error => console.warn('Fact extraction/save failed:', error.message));
+    .catch(error => logger.warn({ errorName: error.name }, 'Fact extraction/save failed'));
   return { toolsUsed: result.toolsUsed, sources: result.sources };
 }
 
