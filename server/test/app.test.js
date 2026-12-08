@@ -81,6 +81,26 @@ test('memory and profile routes require auth and expose/delete stored facts', as
   assert.ok(statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM facts')));
 });
 
+test('chat stream route validates, authenticates, and emits text and final SSE events', async t => {
+  const server = createApp('test-secret', undefined, async (message, onText) => {
+    assert.equal(message, 'stream me');
+    onText('piece');
+    return { toolsUsed: ['calculator'], sources: [] };
+  }).listen(0);
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/chat/stream`;
+  const unauthorized = await fetch(url, { method: 'POST', body: JSON.stringify({ message: 'stream me' }) });
+  assert.equal(unauthorized.status, 401);
+  const invalid = await fetch(url, { method: 'POST', headers: { 'x-api-secret': 'test-secret', 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(invalid.status, 400);
+  const response = await fetch(url, { method: 'POST', headers: { 'x-api-secret': 'test-secret', 'Content-Type': 'application/json' }, body: JSON.stringify({ message: 'stream me' }) });
+  assert.match(response.headers.get('content-type'), /text\/event-stream/);
+  const body = await response.text();
+  assert.match(body, /event: text\ndata: {"text":"piece"}/);
+  assert.match(body, /event: final\ndata: {"toolsUsed":\["calculator"\],"sources":\[\]}/);
+});
+
 test('Gemini failures return a short friendly JSON error without provider details', async t => {
   const originalError = console.error;
   const logs = [];
@@ -383,6 +403,27 @@ test('Gemini tool loop falls back after primary retries and keeps using fallback
     console.info = originalInfo;
     delete process.env.GEMINI_FALLBACK_MODEL;
   }
+});
+
+test('Gemini streaming client emits mocked text chunks and returns final metadata', async () => {
+  const chunks = [
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Hello ' }] } }] })}\n\n`,
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'there.' }] } }] })}\n\n`,
+  ].join('');
+  const client = createGeminiClient({
+    fetchImpl: async url => {
+      assert.match(url, /streamGenerateContent\?key=.*&alt=sse/);
+      return { ok: true, status: 200, body: new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(chunks)); controller.close(); },
+      }) };
+    },
+  });
+  const streamed = [];
+  const result = await client.streamChatWithTools([{ role: 'user', text: 'Say hello' }], '', value => streamed.push(value));
+  assert.deepEqual(streamed, ['Hello ', 'there.']);
+  assert.equal(result.reply, 'Hello there.');
+  assert.deepEqual(result.toolsUsed, []);
+  assert.deepEqual(result.sources, []);
 });
 
 test('Gemini returns a friendly service error when primary and fallback fail', async () => {

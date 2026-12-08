@@ -1,4 +1,4 @@
-const { chatWithTools } = require('./geminiService');
+const { chatWithTools, streamChatWithTools } = require('./geminiService');
 const { saveMessage, getRecentMessages, saveFact, getRelevantFacts, getConversationSummary, summarizeOlderConversation } = require('./memoryService');
 const { extractFacts } = require('./factExtractionService');
 
@@ -37,4 +37,22 @@ async function sendChatMessage(message) {
   return { reply, toolsUsed: result.toolsUsed, sources: result.sources };
 }
 
-module.exports = { sendChatMessage };
+async function streamChatMessage(message, onText) {
+  const [relevantFacts, recentMessages, conversationSummary] = await Promise.all([
+    getRelevantFacts(message, 5), getRecentMessages(8), getConversationSummary(),
+  ]);
+  let systemInstruction = `${SYSTEM_PROMPT}\n\n${TOOL_USAGE_PROMPT}`;
+  if (relevantFacts.length) systemInstruction += `\n\nRelevant things you know about Sanjay:\n- ${relevantFacts.join('\n- ')}`;
+  if (conversationSummary) systemInstruction += `\n\nConversation summary:\n${conversationSummary}`;
+  const history = recentMessages.map(item => ({ role: item.role === 'assistant' ? 'model' : 'user', text: item.content }));
+  history.push({ role: 'user', text: message });
+  const result = await streamChatWithTools(history, systemInstruction, onText);
+  await saveMessage('user', message);
+  await saveMessage('assistant', result.reply);
+  await summarizeOlderConversation().catch(error => console.warn('Conversation summarization failed:', error.message));
+  extractFacts(message).then(facts => Promise.all(facts.map(fact => saveFact(fact.content, fact.importance))))
+    .catch(error => console.warn('Fact extraction/save failed:', error.message));
+  return { toolsUsed: result.toolsUsed, sources: result.sources };
+}
+
+module.exports = { sendChatMessage, streamChatMessage };

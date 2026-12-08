@@ -38,6 +38,41 @@ function modelUrl(model, method) {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:${method}?key=${process.env.GEMINI_API_KEY}`;
 }
 
+async function readGeminiStream(response, onText) {
+  if (!response.body?.getReader) throw new GeminiApiError(response.status);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const parts = [];
+  const processEvent = line => {
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    const item = JSON.parse(payload);
+    for (const part of item.candidates?.[0]?.content?.parts || []) {
+      if (typeof part.text === 'string') {
+        parts.push({ text: part.text });
+        onText(part.text);
+      } else if (part.functionCall) parts.push(part);
+    }
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      lines.forEach(processEvent);
+      if (done) break;
+    }
+    if (buffer) processEvent(buffer);
+  } catch (error) {
+    if (error instanceof GeminiApiError) throw error;
+    throw new GeminiApiError(response.status);
+  }
+  return { candidates: [{ content: { role: 'model', parts } }] };
+}
+
 function createGeminiClient({
   fetchImpl = (...args) => globalThis.fetch(...args),
   sleep = wait,
@@ -108,6 +143,53 @@ function createGeminiClient({
     }
   }
 
+  async function streamRequest(body, state, onText) {
+    const model = state.selectedModel;
+    const url = modelUrl(model, 'streamGenerateContent') + '&alt=sse';
+    const response = await fetchImpl(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new GeminiApiError(response.status);
+    console.info('Gemini response received', { model });
+    return readGeminiStream(response, onText);
+  }
+
+  async function streamChatWithTools(messages, systemInstruction, onText) {
+    const contents = messages.map(message => ({ role: message.role, parts: message.parts || [{ text: message.text }] }));
+    const definitions = getToolDefinitions();
+    const tools = definitions.length ? [{ functionDeclarations: definitions }] : [];
+    const state = { selectedModel: CHAT_MODEL };
+    return runToolLoop({
+      contents, tools, execute: executeTool,
+      generate: async (turnContents, turnTools) => {
+        const body = { contents: turnContents };
+        if (systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
+        if (turnTools.length) body.tools = turnTools;
+        if (state.selectedModel !== CHAT_MODEL) {
+          try { return await streamRequest(body, state, onText); }
+          catch (error) { throw new GeminiServiceError(error); }
+        }
+        let primaryError;
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+          try { return await streamRequest(body, state, onText); }
+          catch (error) {
+            primaryError = error;
+            if (!isRetryable(error) || attempt === MAX_ATTEMPTS) break;
+            const delay = INITIAL_RETRY_DELAY_MS * (2 ** (attempt - 1));
+            await sleep(delay + Math.floor(random() * RETRY_JITTER_MS));
+          }
+        }
+        {
+          const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim();
+          if (!fallback || fallback === CHAT_MODEL || !isRetryable(primaryError)) throw new GeminiServiceError(primaryError);
+          state.selectedModel = fallback;
+          try { return await streamRequest(body, state, onText); }
+          catch (error) { throw new GeminiServiceError(error); }
+        }
+      },
+    });
+  }
+
   async function chat(messages, systemInstruction) {
     const body = {
       contents: messages.map(message => ({
@@ -157,7 +239,7 @@ function createGeminiClient({
     }
   }
 
-  return { chat, chatWithTools, embed };
+  return { chat, chatWithTools, streamChatWithTools, embed };
 }
 
 const defaultClient = createGeminiClient();
