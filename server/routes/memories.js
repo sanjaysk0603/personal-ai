@@ -23,8 +23,10 @@ router.get('/profile', async (req, res, next) => {
 });
 router.get('/usage', async (req, res, next) => {
   try {
-    const configured = Boolean(process.env.DAILY_TOKEN_BUDGET?.trim());
-    const budget = configured ? Number(process.env.DAILY_TOKEN_BUDGET) : 1000000;
+    const rawBudget = process.env.DAILY_TOKEN_BUDGET?.trim();
+    const parsedBudget = rawBudget ? Number(rawBudget) : 1000000;
+    const configured = Number.isFinite(parsedBudget) && parsedBudget > 0;
+    const budget = configured ? parsedBudget : (rawBudget ? null : 1000000);
     return res.json(await getUsageStats(budget, configured));
   } catch (error) { return next(error); }
 });

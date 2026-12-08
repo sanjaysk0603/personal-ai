@@ -121,20 +121,27 @@ async function saveUsage(usage) {
 }
 
 function losAngelesMidnight(now = new Date()) {
-  const dateParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit', timeZoneName: 'longOffset' }).formatToParts(now);
-  const date = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
-  const [, sign, hours, minutes = '0'] = date.timeZoneName.match(/GMT([+-])(\d{2}):(\d{2})/) || [];
-  const offsetMinutes = (Number(hours || 0) * 60 + Number(minutes)) * (sign === '-' ? -1 : 1);
-  return new Date(Date.UTC(Number(date.year), Number(date.month) - 1, Number(date.day)) - offsetMinutes * 60000).toISOString();
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+  const currentDate = Object.fromEntries(formatter.formatToParts(now).map(part => [part.type, part.value]));
+  const utcMidnightGuess = Date.UTC(Number(currentDate.year), Number(currentDate.month) - 1, Number(currentDate.day));
+  const localAtGuess = Object.fromEntries(formatter.formatToParts(new Date(utcMidnightGuess)).map(part => [part.type, part.value]));
+  const representedUtc = Date.UTC(
+    Number(localAtGuess.year), Number(localAtGuess.month) - 1, Number(localAtGuess.day),
+    Number(localAtGuess.hour), Number(localAtGuess.minute), Number(localAtGuess.second),
+  );
+  return new Date(utcMidnightGuess - (representedUtc - utcMidnightGuess)).toISOString();
 }
 
-async function getUsageStats(dailyTokenBudget, percentEnabled) {
-  const midnight = losAngelesMidnight();
+async function getUsageStats(dailyTokenBudget, percentEnabled, now = new Date()) {
+  const midnight = losAngelesMidnight(now);
   const result = await db.execute({
     sql: `SELECT
-      COALESCE(SUM(CASE WHEN timestamp >= ? THEN total_tokens ELSE 0 END), 0) AS today,
+      COALESCE(SUM(CASE WHEN datetime(timestamp) >= datetime(?) THEN total_tokens ELSE 0 END), 0) AS today,
       COALESCE(SUM(total_tokens), 0) AS all_time,
-      COALESCE(SUM(CASE WHEN timestamp >= ? THEN 1 ELSE 0 END), 0) AS requests_today
+      COALESCE(SUM(CASE WHEN datetime(timestamp) >= datetime(?) THEN 1 ELSE 0 END), 0) AS requests_today
       FROM usage_log`,
     args: [midnight, midnight],
   });
@@ -145,7 +152,9 @@ async function getUsageStats(dailyTokenBudget, percentEnabled) {
     allTimeTotalTokens: Number(row.all_time || 0),
     requestsToday: Number(row.requests_today || 0),
     dailyTokenBudget,
-    percentUsedToday: percentEnabled && dailyTokenBudget > 0 ? Math.round((today / dailyTokenBudget) * 10000) / 100 : null,
+    percentUsedToday: percentEnabled && Number.isFinite(dailyTokenBudget) && dailyTokenBudget > 0
+      ? Math.round((today / dailyTokenBudget) * 1000) / 10
+      : null,
   };
 }
 

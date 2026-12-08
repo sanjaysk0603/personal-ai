@@ -172,13 +172,45 @@ test('usage stats calculate budget percent and Los Angeles day boundary', async 
   const originalExecute = db.execute;
   db.execute = async () => ({ rows: [{ today: 250, all_time: 925, requests_today: 3 }] });
   try {
-    const stats = await getUsageStats(1000, true);
+    const stats = await getUsageStats(1000, true, new Date('2026-12-08T20:00:00Z'));
     assert.equal(stats.todayTotalTokens, 250);
     assert.equal(stats.allTimeTotalTokens, 925);
     assert.equal(stats.requestsToday, 3);
     assert.equal(stats.percentUsedToday, 25);
     assert.equal((await getUsageStats(1000000, false)).percentUsedToday, null);
     assert.equal(losAngelesMidnight(new Date('2026-12-08T20:00:00Z')), '2026-12-08T08:00:00.000Z');
+    assert.equal(losAngelesMidnight(new Date('2026-03-08T20:00:00Z')), '2026-03-08T08:00:00.000Z');
+    assert.equal(losAngelesMidnight(new Date('2026-11-01T20:00:00Z')), '2026-11-01T07:00:00.000Z');
+  } finally { db.execute = originalExecute; }
+});
+
+test('usage comparisons include rows after reset and exclude rows before it with UTC text formats', async () => {
+  const originalExecute = db.execute;
+  const records = [
+    { timestamp: '2026-12-08 07:59:59', total_tokens: 900 },
+    { timestamp: '2026-12-08 08:00:01', total_tokens: 125 },
+  ];
+  db.execute = async statement => {
+    assert.match(statement.sql, /datetime\(timestamp\) >= datetime\(\?\)/);
+    const midnight = Date.parse(statement.args[0]);
+    const today = records.filter(record => Date.parse(`${record.timestamp.replace(' ', 'T')}Z`) >= midnight);
+    return { rows: [{ today: today.reduce((sum, item) => sum + item.total_tokens, 0), all_time: 1025, requests_today: today.length }] };
+  };
+  try {
+    const stats = await getUsageStats(1000, true, new Date('2026-12-08T08:01:00Z'));
+    assert.equal(stats.todayTotalTokens, 125);
+    assert.equal(stats.requestsToday, 1);
+    assert.equal(stats.percentUsedToday, 12.5);
+  } finally { db.execute = originalExecute; }
+});
+
+test('configured usage budget reports zero percent on a zero-usage day', async () => {
+  const originalExecute = db.execute;
+  db.execute = async () => ({ rows: [{ today: 0, all_time: 120, requests_today: 0 }] });
+  try {
+    const stats = await getUsageStats(1000000, true, new Date('2026-12-08T20:00:00Z'));
+    assert.equal(stats.percentUsedToday, 0);
+    assert.equal(typeof stats.percentUsedToday, 'number');
   } finally { db.execute = originalExecute; }
 });
 
