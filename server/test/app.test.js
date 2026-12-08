@@ -56,10 +56,15 @@ test('chat keeps secret authentication and message validation', async t => {
 });
 
 test('Gemini failures return a short friendly JSON error without provider details', async t => {
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
   const server = createApp('test-secret', async () => {
-    throw new GeminiServiceError();
+    const cause = new Error('Provider request failed for test-key; prompt: Hello');
+    cause.status = 503;
+    throw new GeminiServiceError(cause);
   }).listen(0);
-  t.after(() => server.close());
+  t.after(() => { server.close(); console.error = originalError; });
   await new Promise(resolve => server.once('listening', resolve));
 
   const response = await fetch(`http://127.0.0.1:${server.address().port}/chat`, {
@@ -69,6 +74,12 @@ test('Gemini failures return a short friendly JSON error without provider detail
   });
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: FRIENDLY_ERROR });
+  assert.equal(logs[0][0], 'Chat request failed');
+  assert.equal(logs[0][1].name, 'Error');
+  assert.match(logs[0][1].stack, /Provider request failed/);
+  assert.equal(logs[0][1].httpStatus, 503);
+  assert.equal(JSON.stringify(logs).includes('test-key'), false);
+  assert.equal(JSON.stringify(logs).includes('Hello'), false);
 });
 
 test('tool registry disables web search when Tavily is not configured', async () => {
@@ -164,6 +175,7 @@ test('tool failures and invalid results are returned to Gemini and safely logged
     assert.match(logs[0][1].message, /\[redacted\]/);
     assert.equal(logs[0][1].httpStatus, 503);
     assert.equal(logs[0][1].tool, 'broken_tool');
+    assert.match(logs[0][1].stack, /Error: \[redacted\]/);
     assert.equal(JSON.stringify(logs).includes('private full user prompt'), false);
     assert.equal(JSON.stringify(logs).includes('test-key'), false);
   } finally {

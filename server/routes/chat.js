@@ -2,6 +2,32 @@ const express = require('express');
 const { sendChatMessage } = require('../services/chatService');
 const { GeminiServiceError } = require('../services/geminiService');
 
+function safeErrorText(value, message) {
+  let text = String(value || '');
+  const secrets = [
+    process.env.GEMINI_API_KEY,
+    process.env.TAVILY_API_KEY,
+    process.env.TURSO_AUTH_TOKEN,
+    process.env.API_SECRET,
+  ].filter(secret => typeof secret === 'string' && secret.length > 0);
+  for (const sensitive of [...secrets, message].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    text = text.split(sensitive).join('[redacted]');
+  }
+  return text
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+    .replace(/tvly-[0-9A-Za-z_-]+/gi, '[redacted]')
+    .slice(0, 4000);
+}
+
+function logChatError(error, message) {
+  console.error('Chat request failed', {
+    name: safeErrorText(error?.name || 'Error', message),
+    message: safeErrorText(error?.message || 'Chat request failed.', message),
+    httpStatus: error?.status ?? error?.statusCode ?? error?.response?.status ?? null,
+    stack: safeErrorText(error?.stack || '', message),
+  });
+}
+
 function createChatRouter(chatService = sendChatMessage) {
   const router = express.Router();
 
@@ -15,11 +41,11 @@ function createChatRouter(chatService = sendChatMessage) {
       const result = await chatService(message);
       return res.json(result);
     } catch (error) {
+      logChatError(error.cause || error, message);
       if (error instanceof GeminiServiceError) {
         return res.status(503).json({ error: error.message });
       }
-      console.error('Chat error:', error.message);
-      return res.status(500).json({ error: 'Something went wrong.', details: error.message });
+      return res.status(500).json({ error: 'Something went wrong. Please try again shortly.' });
     }
   });
 

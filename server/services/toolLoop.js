@@ -42,6 +42,7 @@ function getHttpStatus(error) {
 function makeToolError(error, toolName, args) {
   const name = sanitizeLogValue(error?.name || 'Error', args) || 'Error';
   const message = sanitizeLogValue(error?.message || 'Tool execution failed.', args);
+  const stack = sanitizeLogValue(error?.stack || '', args);
   const httpStatus = getHttpStatus(error);
 
   console.error('Tool execution failed', {
@@ -49,6 +50,7 @@ function makeToolError(error, toolName, args) {
     message,
     httpStatus,
     tool: sanitizeLogValue(toolName, args),
+    stack,
   });
 
   return { name, message, httpStatus };

@@ -17,9 +17,10 @@ class GeminiApiError extends Error {
 }
 
 class GeminiServiceError extends Error {
-  constructor() {
+  constructor(cause) {
     super(FRIENDLY_ERROR);
     this.name = 'GeminiServiceError';
+    if (cause) this.cause = cause;
   }
 }
 
@@ -81,22 +82,22 @@ function createGeminiClient({
     if (state.selectedModel !== CHAT_MODEL) {
       try {
         return await requestOnce(modelUrl(state.selectedModel, 'generateContent'), body);
-      } catch {
-        throw new GeminiServiceError();
+      } catch (error) {
+        throw new GeminiServiceError(error);
       }
     }
 
     try {
       return await requestWithRetry(modelUrl(CHAT_MODEL, 'generateContent'), body);
-    } catch {
+    } catch (primaryError) {
       const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim();
-      if (!fallbackModel || fallbackModel === CHAT_MODEL) throw new GeminiServiceError();
+      if (!fallbackModel || fallbackModel === CHAT_MODEL) throw new GeminiServiceError(primaryError);
 
       state.selectedModel = fallbackModel;
       try {
         return await requestOnce(modelUrl(fallbackModel, 'generateContent'), body);
-      } catch {
-        throw new GeminiServiceError();
+      } catch (fallbackError) {
+        throw new GeminiServiceError(fallbackError);
       }
     }
   }
@@ -145,8 +146,8 @@ function createGeminiClient({
     try {
       const data = await requestWithRetry(modelUrl(EMBED_MODEL, 'embedContent'), body);
       return data.embedding.values;
-    } catch {
-      throw new GeminiServiceError();
+    } catch (error) {
+      throw new GeminiServiceError(error);
     }
   }
 
