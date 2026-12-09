@@ -3,20 +3,28 @@ const { sendChatMessage, streamChatMessage } = require('../services/chatService'
 const { GeminiServiceError } = require('../services/geminiService');
 const { z } = require('zod');
 const { logger } = require('../utils/logger');
+const imageInput = z.object({
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  data: z.string().min(4).max(2 * 1024 * 1024).refine(value => {
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return false;
+    return Buffer.from(value, 'base64').byteLength <= 1.5 * 1024 * 1024;
+  }, 'Image must be valid base64 no larger than 1.5 MB.'),
+});
 const chatBody = z.object({
   message: z.string().min(1).max(20000),
   conversationId: z.number().int().positive().optional(),
   private: z.boolean().optional(),
+  images: z.array(imageInput).max(3).optional(),
 });
 function validateChat(req, res, next) {
   const parsed = chatBody.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'message must be a non-empty string up to 20000 characters.' } });
   req.chatMessage = parsed.data.message;
-  req.chatOptions = { conversationId: parsed.data.conversationId, private: parsed.data.private === true };
+  req.chatOptions = { conversationId: parsed.data.conversationId, private: parsed.data.private === true, images: parsed.data.images || [] };
   return next();
 }
 
-function safeErrorText(value, message) {
+function safeErrorText(value, message, images = []) {
   let text = String(value || '');
   const secrets = [
     process.env.GEMINI_API_KEY,
@@ -24,7 +32,8 @@ function safeErrorText(value, message) {
     process.env.TURSO_AUTH_TOKEN,
     process.env.API_SECRET,
   ].filter(secret => typeof secret === 'string' && secret.length > 0);
-  for (const sensitive of [...secrets, message].filter(Boolean).sort((a, b) => b.length - a.length)) {
+  const imageData = images.map(image => image.data).filter(Boolean);
+  for (const sensitive of [...secrets, message, ...imageData].filter(Boolean).sort((a, b) => b.length - a.length)) {
     text = text.split(sensitive).join('[redacted]');
   }
   return text
@@ -33,12 +42,12 @@ function safeErrorText(value, message) {
     .slice(0, 4000);
 }
 
-function logChatError(error, message) {
+function logChatError(error, message, images) {
   logger.error({
-    name: safeErrorText(error?.name || 'Error', message),
-    message: safeErrorText(error?.message || 'Chat request failed.', message),
+    name: safeErrorText(error?.name || 'Error', message, images),
+    message: safeErrorText(error?.message || 'Chat request failed.', message, images),
     httpStatus: error?.status ?? error?.statusCode ?? error?.response?.status ?? null,
-    stack: safeErrorText(error?.stack || '', message),
+    stack: safeErrorText(error?.stack || '', message, images),
   }, 'Chat request failed');
 }
 
@@ -52,7 +61,7 @@ function createChatRouter(chatService = sendChatMessage, chatStreamService = str
       const result = await chatService(message, req.chatOptions);
       return res.json(result);
     } catch (error) {
-      logChatError(error.cause || error, message);
+      logChatError(error.cause || error, message, req.chatOptions.images);
       if (error.status === 404) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Conversation not found.' } });
       if (error instanceof GeminiServiceError) {
         return res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: error.message } });
@@ -72,7 +81,7 @@ function createChatRouter(chatService = sendChatMessage, chatStreamService = str
       sendEvent('final', result);
       return res.end();
     } catch (error) {
-      logChatError(error.cause || error, message);
+      logChatError(error.cause || error, message, req.chatOptions.images);
       sendEvent('error', { error: 'Something went wrong. Please try again shortly.' });
       return res.end();
     }

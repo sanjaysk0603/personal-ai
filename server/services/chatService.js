@@ -36,13 +36,18 @@ async function prepareChat(message, options) {
   if (relevantFacts.length) systemInstruction += `\n\nRelevant things you know about Sanjay:\n- ${relevantFacts.join('\n- ')}`;
   if (conversationSummary) systemInstruction += `\n\nConversation summary:\n${conversationSummary}`;
   const history = recentMessages.map(item => ({ role: item.role === 'assistant' ? 'model' : 'user', text: item.content }));
-  history.push({ role: 'user', text: message });
+  const images = options.images || [];
+  history.push({
+    role: 'user', text: message,
+    parts: [...images.map(image => ({ inlineData: { mimeType: image.mimeType, data: image.data } })), { text: message }],
+  });
   return { conversationId, history, systemInstruction };
 }
 
-async function persistResult(message, result, conversationId, privateMode) {
+async function persistResult(message, result, conversationId, privateMode, images = []) {
   if (!privateMode) {
-    await services.saveMessage('user', message, conversationId);
+    const storedMessage = `${message}${images.length ? '\n[image attached]' : ''}`;
+    await services.saveMessage('user', storedMessage, conversationId);
     await services.saveMessage('assistant', result.reply, conversationId);
     await services.touchConversation(conversationId);
     await services.summarizeOlderConversation().catch(error => logger.warn({ errorName: error.name }, 'Conversation summarization failed'));
@@ -52,17 +57,17 @@ async function persistResult(message, result, conversationId, privateMode) {
   await services.saveUsage(result.usage);
 }
 
-async function sendChatMessage(message, { conversationId, private: privateMode = false } = {}) {
-  const context = await prepareChat(message, { conversationId, privateMode });
+async function sendChatMessage(message, { conversationId, private: privateMode = false, images = [] } = {}) {
+  const context = await prepareChat(message, { conversationId, privateMode, images });
   const result = await services.chatWithTools(context.history, context.systemInstruction, { privateMode });
-  await persistResult(message, result, context.conversationId, privateMode);
+  await persistResult(message, result, context.conversationId, privateMode, images);
   return { reply: result.reply, toolsUsed: result.toolsUsed, sources: result.sources, usage: result.usage, conversationId: context.conversationId ?? null };
 }
 
-async function streamChatMessage(message, onText, { conversationId, private: privateMode = false } = {}) {
-  const context = await prepareChat(message, { conversationId, privateMode });
+async function streamChatMessage(message, onText, { conversationId, private: privateMode = false, images = [] } = {}) {
+  const context = await prepareChat(message, { conversationId, privateMode, images });
   const result = await services.streamChatWithTools(context.history, context.systemInstruction, onText, { privateMode });
-  await persistResult(message, result, context.conversationId, privateMode);
+  await persistResult(message, result, context.conversationId, privateMode, images);
   return { toolsUsed: result.toolsUsed, sources: result.sources, usage: result.usage, conversationId: context.conversationId ?? null };
 }
 

@@ -89,9 +89,14 @@ async function init() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       content TEXT NOT NULL,
       due_at TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      done INTEGER NOT NULL DEFAULT 0
     )
   `);
+  const reminderColumns = await db.execute('PRAGMA table_info(reminders)');
+  if (!reminderColumns.rows.some(column => column.name === 'done')) {
+    await db.execute('ALTER TABLE reminders ADD COLUMN done INTEGER NOT NULL DEFAULT 0');
+  }
 }
 
 module.exports = { init };

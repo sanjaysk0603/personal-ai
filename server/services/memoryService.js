@@ -64,6 +64,60 @@ async function getConversationMessages(id, limit = 50, before) {
   return result.rows.reverse();
 }
 
+async function listNotes() {
+  const result = await db.execute('SELECT id, content AS text, created_at AS createdAt FROM notes ORDER BY id DESC');
+  return result.rows;
+}
+
+async function deleteNote(id) {
+  const result = await db.execute({ sql: 'DELETE FROM notes WHERE id = ?', args: [id] });
+  return Number(result.rowsAffected || 0) > 0;
+}
+
+async function listReminders() {
+  const result = await db.execute('SELECT id, content AS text, due_at AS dueAt, done FROM reminders ORDER BY due_at ASC');
+  return result.rows.map(row => ({ ...row, done: Boolean(row.done) }));
+}
+
+async function createReminder(text, dueAt) {
+  const result = await db.execute({ sql: 'INSERT INTO reminders (content, due_at, done) VALUES (?, ?, 0)', args: [text, dueAt] });
+  return Number(result.lastInsertRowid);
+}
+
+async function updateReminder(id, values) {
+  const existing = await db.execute({ sql: 'SELECT id, content AS text, due_at AS dueAt, done FROM reminders WHERE id = ?', args: [id] });
+  if (!existing.rows.length) return null;
+  const current = existing.rows[0];
+  const text = values.text ?? current.text;
+  const dueAt = values.dueAt ?? current.dueAt;
+  const done = values.done ?? Boolean(current.done);
+  await db.execute({ sql: 'UPDATE reminders SET content = ?, due_at = ?, done = ? WHERE id = ?', args: [text, dueAt, done ? 1 : 0, id] });
+  return { id, text, dueAt, done };
+}
+
+async function deleteReminder(id) {
+  const result = await db.execute({ sql: 'DELETE FROM reminders WHERE id = ?', args: [id] });
+  return Number(result.rowsAffected || 0) > 0;
+}
+
+async function exportData(conversationId) {
+  const conversations = conversationId === undefined
+    ? await db.execute('SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM conversations ORDER BY id')
+    : await db.execute({ sql: 'SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM conversations WHERE id = ?', args: [conversationId] });
+  const messages = conversationId === undefined
+    ? await db.execute('SELECT id, conversation_id AS conversationId, role, content, created_at AS createdAt FROM messages ORDER BY id')
+    : await db.execute({ sql: 'SELECT id, conversation_id AS conversationId, role, content, created_at AS createdAt FROM messages WHERE conversation_id = ? ORDER BY id', args: [conversationId] });
+  const [facts, notes, reminders] = await Promise.all([
+    db.execute('SELECT id, content, importance, created_at AS createdAt FROM facts ORDER BY id'),
+    db.execute('SELECT id, content AS text, created_at AS createdAt FROM notes ORDER BY id'),
+    db.execute('SELECT id, content AS text, due_at AS dueAt, done, created_at AS createdAt FROM reminders ORDER BY id'),
+  ]);
+  return {
+    conversations: conversations.rows, messages: messages.rows, facts: facts.rows,
+    notes: notes.rows, reminders: reminders.rows.map(row => ({ ...row, done: Boolean(row.done) })),
+  };
+}
+
 async function saveFact(content, importance = 3) {
   const vector = await embed(content);
   const existing = await db.execute('SELECT id, embedding FROM facts');
@@ -204,4 +258,19 @@ async function getUsageStats(dailyTokenBudget, percentEnabled, now = new Date())
   };
 }
 
-module.exports = { saveMessage, getRecentMessages, createConversation, findConversation, getConversationTitle, touchConversation, listConversations, renameConversation, deleteConversation, getConversationMessages, saveFact, getRelevantFacts, listMemories, deleteMemory, forgetMemories, getProfile, getConversationSummary, summarizeOlderConversation, saveUsage, getUsageStats, losAngelesMidnight };
+function dateInKolkata(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${date.year}-${date.month}-${date.day}`;
+}
+
+async function getBriefing(now = new Date()) {
+  const today = dateInKolkata(now);
+  const reminders = await listReminders();
+  const active = reminders.filter(reminder => !reminder.done && !Number.isNaN(Date.parse(reminder.dueAt)));
+  const dueToday = active.filter(reminder => dateInKolkata(new Date(reminder.dueAt)) === today);
+  const overdue = active.filter(reminder => dateInKolkata(new Date(reminder.dueAt)) < today);
+  return { date: today, remindersDueToday: dueToday, overdueReminders: overdue, counts: { dueToday: dueToday.length, overdue: overdue.length } };
+}
+
+module.exports = { saveMessage, getRecentMessages, createConversation, findConversation, getConversationTitle, touchConversation, listConversations, renameConversation, deleteConversation, getConversationMessages, listNotes, deleteNote, listReminders, createReminder, updateReminder, deleteReminder, exportData, getBriefing, saveFact, getRelevantFacts, listMemories, deleteMemory, forgetMemories, getProfile, getConversationSummary, summarizeOlderConversation, saveUsage, getUsageStats, losAngelesMidnight };

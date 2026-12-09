@@ -66,7 +66,7 @@ curl http://localhost:3000/health
 
 ### `POST /chat`
 
-Accepts `{ "message": "...", "conversationId": 12, "private": false }`; `conversationId` and `private` are optional. Without an ID, a conversation is created from the message. Private requests do not persist text or facts and do not offer note/reminder write tools. The response retains `reply`, `toolsUsed`, `sources`, and `usage`, and includes `conversationId`.
+Accepts `{ "message": "...", "conversationId": 12, "private": false, "images": [{"mimeType":"image/jpeg","data":"BASE64_DATA"}] }`. Images are optional; up to three JPEG, PNG, or WebP images of 1.5 MB decoded each. Without a conversation ID, a conversation is created from the message. Private requests do not persist text or facts and do not offer note/reminder write tools. The response retains `reply`, `toolsUsed`, `sources`, and `usage`, and includes `conversationId`.
 
 ```sh
 curl http://localhost:3000/chat -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"message":"What is 18 percent of 2450?"}'
@@ -90,6 +90,26 @@ curl http://localhost:3000/conversations -X POST -H 'Content-Type: application/j
 curl http://localhost:3000/conversations/12 -X PATCH -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"title":"New title"}'
 curl -X DELETE http://localhost:3000/conversations/12 -H 'x-api-secret: YOUR_SECRET'
 curl 'http://localhost:3000/conversations/12/messages?limit=50&before=100' -H 'x-api-secret: YOUR_SECRET'
+```
+
+### Notes and reminders
+
+```sh
+curl http://localhost:3000/notes -H 'x-api-secret: YOUR_SECRET'
+curl -X DELETE http://localhost:3000/notes/5 -H 'x-api-secret: YOUR_SECRET'
+curl http://localhost:3000/reminders -H 'x-api-secret: YOUR_SECRET'
+curl http://localhost:3000/reminders -X POST -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"text":"Call home","dueAt":"2026-12-10T09:00:00+05:30"}'
+curl http://localhost:3000/reminders/5 -X PATCH -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"done":true}'
+curl -X DELETE http://localhost:3000/reminders/5 -H 'x-api-secret: YOUR_SECRET'
+```
+
+### `GET /export` and `GET /briefing`
+
+Export returns conversations, messages, facts, notes, and reminders; optionally scope conversation/message data using `?conversationId=12`. Briefing returns today's date and due/overdue reminder summaries in Asia/Kolkata without a Gemini request.
+
+```sh
+curl 'http://localhost:3000/export?conversationId=12' -H 'x-api-secret: YOUR_SECRET'
+curl http://localhost:3000/briefing -H 'x-api-secret: YOUR_SECRET'
 ```
 
 ### `GET /memories`

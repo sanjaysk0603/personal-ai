@@ -213,6 +213,103 @@ test('private chat reads long-term memory, saves usage only, and does not create
   assert.equal(calls.some(call => typeof call === 'string' && /write|create|extract|summarize/.test(call)), false);
 });
 
+test('chat forwards images to Gemini but persists only a marker', async () => {
+  const saved = [];
+  const image = { mimeType: 'image/png', data: 'aGVsbG8=' };
+  const service = createChatService({
+    getRelevantFacts: async () => [], getRecentMessages: async () => [], getConversationSummary: async () => '',
+    createConversation: async () => 23, getConversationTitle: () => 'Picture question',
+    chatWithTools: async history => {
+      assert.deepEqual(history.at(-1).parts[0], { inlineData: image });
+      return { reply: 'A picture.', toolsUsed: [], sources: [], usage: { totalTokens: 5 } };
+    },
+    saveMessage: async (role, content) => saved.push({ role, content }), touchConversation: async () => {},
+    summarizeOlderConversation: async () => {}, extractFacts: async () => [], saveFact: async () => {}, saveUsage: async () => {},
+  });
+  await service.sendChatMessage('What is this?', { images: [image] });
+  assert.equal(saved[0].content, 'What is this?\n[image attached]');
+  assert.equal(JSON.stringify(saved).includes(image.data), false);
+});
+
+test('chat image validation enforces image types and count', async t => {
+  const server = createApp('image-secret', async () => ({ reply: 'ok' })).listen(0);
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/chat`;
+  const request = body => fetch(url, { method: 'POST', headers: { 'x-api-secret': 'image-secret', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await request({ message: 'hi', images: [{ mimeType: 'image/gif', data: 'aGVsbG8=' }] })).status, 400);
+  assert.equal((await request({ message: 'hi', images: Array.from({ length: 4 }, () => ({ mimeType: 'image/png', data: 'aGVsbG8=' })) })).status, 400);
+  assert.equal((await request({ message: 'hi', images: [{ mimeType: 'image/png', data: '%%%' }] })).status, 400);
+});
+
+test('mocked Gemini receives image as inlineData parts', async () => {
+  const originalFetch = global.fetch;
+  const image = { mimeType: 'image/webp', data: 'aGVsbG8=' };
+  let requestBody;
+  global.fetch = async (_url, options) => {
+    requestBody = JSON.parse(options.body);
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { role: 'model', parts: [{ text: 'An image.' }] } }] }) };
+  };
+  try {
+    const client = createGeminiClient({ fetchImpl: global.fetch });
+    await client.chatWithTools([{ role: 'user', parts: [{ inlineData: image }, { text: 'Describe this.' }] }]);
+    assert.deepEqual(requestBody.contents[0].parts[0], { inlineData: image });
+  } finally { global.fetch = originalFetch; }
+});
+
+test('notes, reminders, export, and briefing endpoints use mocked database records', async t => {
+  const originalExecute = db.execute;
+  const statements = [];
+  db.execute = async statement => {
+    statements.push(statement);
+    const sql = typeof statement === 'string' ? statement : statement.sql;
+    if (sql.includes('SELECT id, content AS text, created_at AS createdAt FROM notes')) return { rows: [{ id: 2, text: 'Note', createdAt: 'today' }] };
+    if (sql.includes('SELECT id, content AS text, due_at AS dueAt, done FROM reminders')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-09T10:00:00+05:30', done: 0 }] };
+    if (sql.startsWith('INSERT INTO reminders')) return { lastInsertRowid: 4 };
+    if (sql.startsWith('SELECT id, content AS text, due_at AS dueAt, done FROM reminders WHERE')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-09T10:00:00+05:30', done: 0 }] };
+    if (sql.startsWith('DELETE FROM notes') || sql.startsWith('DELETE FROM reminders')) return { rowsAffected: 1 };
+    if (sql.startsWith('SELECT id, title, created_at AS createdAt')) return { rows: [{ id: 1, title: 'Trip' }] };
+    if (sql.startsWith('SELECT id, conversation_id AS conversationId')) return { rows: [{ id: 9, conversationId: 1, content: 'Saved text' }] };
+    if (sql.startsWith('SELECT id, content, importance')) return { rows: [{ id: 3, content: 'Likes tea', importance: 4 }] };
+    if (sql.includes('FROM notes ORDER BY id')) return { rows: [{ id: 2, text: 'Note' }] };
+    if (sql.includes('FROM reminders ORDER BY id')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-09T10:00:00+05:30', done: 0 }] };
+    return { rowsAffected: 1, rows: [] };
+  };
+  const server = createApp('data-secret').listen(0);
+  t.after(() => { server.close(); db.execute = originalExecute; });
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { 'x-api-secret': 'data-secret', 'Content-Type': 'application/json' };
+  assert.equal((await fetch(`${base}/notes`, { headers })).status, 200);
+  assert.equal((await fetch(`${base}/notes/2`, { method: 'DELETE', headers })).status, 200);
+  const created = await fetch(`${base}/reminders`, { method: 'POST', headers, body: JSON.stringify({ text: 'Call', dueAt: '2026-12-09T10:00:00+05:30' }) });
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).done, false);
+  assert.equal((await fetch(`${base}/reminders/4`, { method: 'PATCH', headers, body: JSON.stringify({ done: true }) })).status, 200);
+  assert.equal((await fetch(`${base}/reminders`, { headers })).status, 200);
+  const exported = await fetch(`${base}/export?conversationId=1`, { headers });
+  assert.equal((await exported.json()).messages[0].content, 'Saved text');
+  const briefing = await fetch(`${base}/briefing`, { headers });
+  assert.equal((await briefing.json()).date, '2026-12-09');
+  assert.ok(!statements.some(item => (typeof item === 'string' ? item : item.sql).includes('GEMINI_API_KEY')));
+});
+
+test('briefing classifies due-today and overdue reminders in Asia/Kolkata without Gemini', async () => {
+  const originalExecute = db.execute;
+  db.execute = async () => ({ rows: [
+    { id: 1, text: 'Due today', dueAt: '2026-12-09T10:00:00+05:30', done: 0 },
+    { id: 2, text: 'Overdue', dueAt: '2026-12-08T23:59:00+05:30', done: 0 },
+    { id: 3, text: 'Completed', dueAt: '2026-12-08T10:00:00+05:30', done: 1 },
+  ] });
+  try {
+    const briefing = await require('../services/memoryService').getBriefing(new Date('2026-12-09T05:00:00Z'));
+    assert.equal(briefing.date, '2026-12-09');
+    assert.deepEqual(briefing.counts, { dueToday: 1, overdue: 1 });
+    assert.equal(briefing.remindersDueToday[0].text, 'Due today');
+    assert.equal(briefing.overdueReminders[0].text, 'Overdue');
+  } finally { db.execute = originalExecute; }
+});
+
 test('memory facts deduplicate by embedding similarity and refresh importance', async () => {
   const originalExecute = db.execute;
   const originalFetch = global.fetch;
@@ -330,6 +427,7 @@ test('startup schema creates usage log and messages persist usage counts', async
     await saveUsage({ model: 'gemini-test', promptTokens: 10, outputTokens: 4, totalTokens: 14 });
     assert.ok(statements.some(sql => String(sql).includes('CREATE TABLE IF NOT EXISTS usage_log')));
     assert.ok(statements.some(sql => String(sql).includes('CREATE TABLE IF NOT EXISTS conversations')));
+    assert.ok(statements.some(sql => String(sql).includes('ALTER TABLE reminders ADD COLUMN done')));
     assert.ok(statements.some(item => typeof item === 'object' && item.sql.startsWith('UPDATE messages SET conversation_id')));
     const insert = statements.find(item => typeof item === 'object' && item.sql.startsWith('INSERT INTO usage_log'));
     assert.deepEqual(insert.args, ['gemini-test', 10, 4, 14]);
