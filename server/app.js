@@ -26,7 +26,7 @@ function createApp(apiSecret, chatService, chatStreamService, options = {}) {
     streamLimiter: limiter(options.streamRateLimitMax || Number(process.env.STREAM_RATE_LIMIT_MAX) || 5),
   });
   app.use('/chat', requireSecret(apiSecret), chatRouter);
-  app.use(requireSecret(apiSecret), conversationsRouter);
+  app.use('/conversations', requireSecret(apiSecret), limiter(options.conversationRateLimitMax || 60), conversationsRouter);
   app.use(requireSecret(apiSecret), memoriesRouter);
   app.use((req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found.' } }));
   app.use((error, req, res, next) => {

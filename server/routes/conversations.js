@@ -14,7 +14,7 @@ const messagesQuery = z.object({
   before: z.coerce.number().int().positive().optional(),
 });
 
-router.post('/conversations', async (req, res, next) => {
+router.post('/', async (req, res, next) => {
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid conversation title.' } });
   try {
@@ -24,11 +24,11 @@ router.post('/conversations', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.get('/conversations', async (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try { return res.json({ conversations: await listConversations() }); } catch (error) { return next(error); }
 });
 
-router.patch('/conversations/:id', async (req, res, next) => {
+router.patch('/:id', async (req, res, next) => {
   const id = idSchema.safeParse(req.params.id);
   const body = renameSchema.safeParse(req.body);
   if (!id.success || !body.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Provide a valid conversation id and title.' } });
@@ -38,7 +38,7 @@ router.patch('/conversations/:id', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.delete('/conversations/:id', async (req, res, next) => {
+router.delete('/:id', async (req, res, next) => {
   const id = idSchema.safeParse(req.params.id);
   if (!id.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid conversation id.' } });
   try {
@@ -47,7 +47,7 @@ router.delete('/conversations/:id', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.get('/conversations/:id/messages', async (req, res, next) => {
+router.get('/:id/messages', async (req, res, next) => {
   const id = idSchema.safeParse(req.params.id);
   const query = messagesQuery.safeParse(req.query);
   if (!id.success || !query.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid conversation message query.' } });
