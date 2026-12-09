@@ -3,11 +3,16 @@ const { sendChatMessage, streamChatMessage } = require('../services/chatService'
 const { GeminiServiceError } = require('../services/geminiService');
 const { z } = require('zod');
 const { logger } = require('../utils/logger');
-const chatBody = z.object({ message: z.string().min(1).max(20000) });
+const chatBody = z.object({
+  message: z.string().min(1).max(20000),
+  conversationId: z.number().int().positive().optional(),
+  private: z.boolean().optional(),
+});
 function validateChat(req, res, next) {
   const parsed = chatBody.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'message must be a non-empty string up to 20000 characters.' } });
   req.chatMessage = parsed.data.message;
+  req.chatOptions = { conversationId: parsed.data.conversationId, private: parsed.data.private === true };
   return next();
 }
 
@@ -44,10 +49,11 @@ function createChatRouter(chatService = sendChatMessage, chatStreamService = str
     const message = req.chatMessage;
 
     try {
-      const result = await chatService(message);
+      const result = await chatService(message, req.chatOptions);
       return res.json(result);
     } catch (error) {
       logChatError(error.cause || error, message);
+      if (error.status === 404) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Conversation not found.' } });
       if (error instanceof GeminiServiceError) {
         return res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: error.message } });
       }
@@ -62,7 +68,7 @@ function createChatRouter(chatService = sendChatMessage, chatStreamService = str
     res.flushHeaders();
     const sendEvent = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     try {
-      const result = await chatStreamService(message, text => sendEvent('text', { text }));
+      const result = await chatStreamService(message, text => sendEvent('text', { text }), req.chatOptions);
       sendEvent('final', result);
       return res.end();
     } catch (error) {

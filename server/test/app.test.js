@@ -10,6 +10,7 @@ const { checkModels } = require('../utils/modelCheck');
 const { saveFact, getRelevantFacts } = require('../services/memoryService');
 const { getUsageStats, losAngelesMidnight } = require('../services/memoryService');
 const { saveUsage } = require('../services/memoryService');
+const { createChatService } = require('../services/chatService');
 const { createApp } = require('../app');
 const { secretMatches } = require('../middleware/requireSecret');
 const { db } = require('../db/client');
@@ -130,6 +131,88 @@ test('memory and profile routes require auth and expose/delete stored facts', as
   assert.ok(statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM facts')));
 });
 
+test('conversation endpoints validate, paginate oldest first, and delete messages without facts', async t => {
+  const originalExecute = db.execute;
+  const statements = [];
+  db.execute = async statement => {
+    statements.push(statement);
+    const sql = typeof statement === 'string' ? statement : statement.sql;
+    if (sql.startsWith('INSERT INTO conversations')) return { lastInsertRowid: 15 };
+    if (sql.includes('SELECT c.id, c.title')) return { rows: [{ id: 15, title: 'Chat', last_message_preview: 'hello', updated_at: 'now' }] };
+    if (sql.startsWith('UPDATE conversations')) return { rowsAffected: 1 };
+    if (sql.startsWith('DELETE FROM conversations')) return { rowsAffected: 1 };
+    if (sql.includes('FROM conversations WHERE id')) return { rows: [{ id: 15, title: 'Chat' }] };
+    if (sql.includes('FROM messages WHERE conversation_id = ? AND id < ?')) return { rows: [
+      { id: 3, role: 'assistant', content: 'second' }, { id: 2, role: 'user', content: 'first' },
+    ] };
+    return { rowsAffected: 2, rows: [] };
+  };
+  const server = createApp('conv-secret').listen(0);
+  t.after(() => { server.close(); db.execute = originalExecute; });
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { 'x-api-secret': 'conv-secret', 'Content-Type': 'application/json' };
+  const created = await fetch(`${base}/conversations`, { method: 'POST', headers, body: JSON.stringify({ title: 'Chat' }) });
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).id, 15);
+  const listed = await fetch(`${base}/conversations`, { headers });
+  assert.equal((await listed.json()).conversations[0].last_message_preview, 'hello');
+  const page = await fetch(`${base}/conversations/15/messages?limit=2&before=4`, { headers });
+  assert.deepEqual((await page.json()).messages.map(item => item.id), [2, 3]);
+  const invalid = await fetch(`${base}/conversations/15/messages?limit=201`, { headers });
+  assert.equal(invalid.status, 400);
+  const renamed = await fetch(`${base}/conversations/15`, { method: 'PATCH', headers, body: JSON.stringify({ title: 'Renamed' }) });
+  assert.equal((await renamed.json()).title, 'Renamed');
+  const deleted = await fetch(`${base}/conversations/15`, { method: 'DELETE', headers });
+  assert.deepEqual(await deleted.json(), { deleted: true });
+  assert.ok(statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM messages')));
+  assert.ok(!statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM facts')));
+});
+
+test('private chat options pass through and writing tools are disabled', async t => {
+  let received;
+  const server = createApp('private-secret', async (_message, options) => {
+    received = options;
+    return { reply: 'Private reply', toolsUsed: [], sources: [], usage: { totalTokens: 2 } };
+  }).listen(0);
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/chat`, {
+    method: 'POST', headers: { 'x-api-secret': 'private-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'private test', private: true }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(received.private, true);
+  const names = getToolDefinitions({ privateMode: true }).map(item => item.name);
+  assert.ok(!names.includes('save_note'));
+  assert.ok(!names.includes('create_reminder'));
+  await assert.rejects(() => executeTool('save_note', { content: 'hidden' }, { privateMode: true }), /private mode/);
+});
+
+test('private chat reads long-term memory, saves usage only, and does not create or persist text', async () => {
+  const calls = [];
+  const service = createChatService({
+    getRelevantFacts: async () => { calls.push('recall'); return ['likes tea']; },
+    getRecentMessages: async () => { calls.push('history'); return []; },
+    getConversationSummary: async () => '',
+    chatWithTools: async (_history, _instruction, options) => {
+      assert.equal(options.privateMode, true);
+      return { reply: 'private response', toolsUsed: [], sources: [], usage: { totalTokens: 9 } };
+    },
+    saveUsage: async usage => calls.push(['usage', usage.totalTokens]),
+    saveMessage: async () => calls.push('message-write'),
+    createConversation: async () => { calls.push('conversation-create'); return 1; },
+    extractFacts: async () => { calls.push('extract'); return []; },
+    saveFact: async () => calls.push('fact-write'),
+    summarizeOlderConversation: async () => calls.push('summarize'),
+  });
+  const result = await service.sendChatMessage('private words', { private: true });
+  assert.equal(result.conversationId, null);
+  assert.ok(calls.includes('recall'));
+  assert.deepEqual(calls.filter(Array.isArray), [['usage', 9]]);
+  assert.equal(calls.some(call => typeof call === 'string' && /write|create|extract|summarize/.test(call)), false);
+});
+
 test('memory facts deduplicate by embedding similarity and refresh importance', async () => {
   const originalExecute = db.execute;
   const originalFetch = global.fetch;
@@ -236,13 +319,18 @@ test('startup schema creates usage log and messages persist usage counts', async
   const statements = [];
   db.execute = async statement => {
     statements.push(statement);
+    if (statement === 'PRAGMA table_info(messages)') return { rows: [{ name: 'id' }] };
+    if (statement === 'SELECT COUNT(*) AS count FROM messages WHERE conversation_id IS NULL') return { rows: [{ count: 2 }] };
     if (statement === 'PRAGMA table_info(facts)') return { rows: [{ name: 'importance' }] };
+    if (typeof statement === 'object' && statement.sql.startsWith('INSERT INTO conversations')) return { lastInsertRowid: 19 };
     return { rows: [] };
   };
   try {
     await init();
     await saveUsage({ model: 'gemini-test', promptTokens: 10, outputTokens: 4, totalTokens: 14 });
     assert.ok(statements.some(sql => String(sql).includes('CREATE TABLE IF NOT EXISTS usage_log')));
+    assert.ok(statements.some(sql => String(sql).includes('CREATE TABLE IF NOT EXISTS conversations')));
+    assert.ok(statements.some(item => typeof item === 'object' && item.sql.startsWith('UPDATE messages SET conversation_id')));
     const insert = statements.find(item => typeof item === 'object' && item.sql.startsWith('INSERT INTO usage_log'));
     assert.deepEqual(insert.args, ['gemini-test', 10, 4, 14]);
   } finally { db.execute = originalExecute; }

@@ -66,7 +66,7 @@ curl http://localhost:3000/health
 
 ### `POST /chat`
 
-Accepts `{ "message": "..." }`; returns a `reply` with `toolsUsed` and `sources` metadata.
+Accepts `{ "message": "...", "conversationId": 12, "private": false }`; `conversationId` and `private` are optional. Without an ID, a conversation is created from the message. Private requests do not persist text or facts and do not offer note/reminder write tools. The response retains `reply`, `toolsUsed`, `sources`, and `usage`, and includes `conversationId`.
 
 ```sh
 curl http://localhost:3000/chat -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"message":"What is 18 percent of 2450?"}'
@@ -78,6 +78,18 @@ Accepts the same body as `/chat`. SSE events are `text`, `final` (with `toolsUse
 
 ```sh
 curl -N http://localhost:3000/chat/stream -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"message":"Summarize current AI news"}'
+```
+
+### Conversation endpoints
+
+All conversation endpoints require `x-api-secret: YOUR_SECRET`.
+
+```sh
+curl http://localhost:3000/conversations -H 'x-api-secret: YOUR_SECRET'
+curl http://localhost:3000/conversations -X POST -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"title":"Planning"}'
+curl http://localhost:3000/conversations/12 -X PATCH -H 'Content-Type: application/json' -H 'x-api-secret: YOUR_SECRET' -d '{"title":"New title"}'
+curl -X DELETE http://localhost:3000/conversations/12 -H 'x-api-secret: YOUR_SECRET'
+curl 'http://localhost:3000/conversations/12/messages?limit=50&before=100' -H 'x-api-secret: YOUR_SECRET'
 ```
 
 ### `GET /memories`

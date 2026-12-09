@@ -3,18 +3,64 @@ const { embed, chat } = require('./geminiService');
 const { cosineSimilarity } = require('../utils/cosineSimilarity');
 const DUPLICATE_THRESHOLD = 0.86;
 
-async function saveMessage(role, content) {
+async function saveMessage(role, content, conversationId) {
   await db.execute({
-    sql: 'INSERT INTO messages (role, content) VALUES (?, ?)',
-    args: [role, content],
+    sql: 'INSERT INTO messages (role, content, conversation_id) VALUES (?, ?, ?)',
+    args: [role, content, conversationId],
   });
 }
 
-async function getRecentMessages(limit = 8) {
+async function getRecentMessages(limit = 8, conversationId) {
   const result = await db.execute({
-    sql: 'SELECT role, content FROM messages ORDER BY id DESC LIMIT ?',
-    args: [limit],
+    sql: 'SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?',
+    args: [conversationId, limit],
   });
+  return result.rows.reverse();
+}
+
+function getConversationTitle(message) {
+  return message.trim().slice(0, 40) || 'New conversation';
+}
+
+async function createConversation(title = 'New conversation') {
+  const result = await db.execute({ sql: 'INSERT INTO conversations (title) VALUES (?)', args: [title.slice(0, 120)] });
+  return Number(result.lastInsertRowid);
+}
+
+async function findConversation(id) {
+  const result = await db.execute({ sql: 'SELECT id, title, created_at, updated_at FROM conversations WHERE id = ?', args: [id] });
+  return result.rows[0] || null;
+}
+
+async function touchConversation(id) {
+  await db.execute({ sql: "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?", args: [id] });
+}
+
+async function listConversations() {
+  const result = await db.execute(`
+    SELECT c.id, c.title, c.updated_at,
+      (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message_preview
+    FROM conversations c ORDER BY c.updated_at DESC, c.id DESC
+  `);
+  return result.rows;
+}
+
+async function renameConversation(id, title) {
+  const result = await db.execute({ sql: 'UPDATE conversations SET title = ?, updated_at = datetime(\'now\') WHERE id = ?', args: [title, id] });
+  return Number(result.rowsAffected || 0) > 0;
+}
+
+async function deleteConversation(id) {
+  await db.execute({ sql: 'DELETE FROM messages WHERE conversation_id = ?', args: [id] });
+  const result = await db.execute({ sql: 'DELETE FROM conversations WHERE id = ?', args: [id] });
+  return Number(result.rowsAffected || 0) > 0;
+}
+
+async function getConversationMessages(id, limit = 50, before) {
+  const query = before
+    ? { sql: 'SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?', args: [id, before, limit] }
+    : { sql: 'SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?', args: [id, limit] };
+  const result = await db.execute(query);
   return result.rows.reverse();
 }
 
@@ -158,4 +204,4 @@ async function getUsageStats(dailyTokenBudget, percentEnabled, now = new Date())
   };
 }
 
-module.exports = { saveMessage, getRecentMessages, saveFact, getRelevantFacts, listMemories, deleteMemory, forgetMemories, getProfile, getConversationSummary, summarizeOlderConversation, saveUsage, getUsageStats, losAngelesMidnight };
+module.exports = { saveMessage, getRecentMessages, createConversation, findConversation, getConversationTitle, touchConversation, listConversations, renameConversation, deleteConversation, getConversationMessages, saveFact, getRelevantFacts, listMemories, deleteMemory, forgetMemories, getProfile, getConversationSummary, summarizeOlderConversation, saveUsage, getUsageStats, losAngelesMidnight };

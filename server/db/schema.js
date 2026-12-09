@@ -11,6 +11,38 @@ async function init() {
   `);
 
   await db.execute(`
+    CREATE TABLE IF NOT EXISTS conversations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+
+  const messageColumns = await db.execute('PRAGMA table_info(messages)');
+  if (!messageColumns.rows.some(column => column.name === 'conversation_id')) {
+    await db.execute('ALTER TABLE messages ADD COLUMN conversation_id INTEGER REFERENCES conversations(id)');
+  }
+  const unassigned = await db.execute('SELECT COUNT(*) AS count FROM messages WHERE conversation_id IS NULL');
+  if (Number(unassigned.rows[0]?.count || 0) > 0) {
+    const previous = await db.execute({
+      sql: 'INSERT INTO conversations (title) VALUES (?)',
+      args: ['Earlier chat'],
+    });
+    await db.execute({
+      sql: 'UPDATE messages SET conversation_id = ? WHERE conversation_id IS NULL',
+      args: [Number(previous.lastInsertRowid)],
+    });
+    await db.execute({
+      sql: `UPDATE conversations SET
+        created_at = COALESCE((SELECT MIN(created_at) FROM messages WHERE conversation_id = ?), created_at),
+        updated_at = COALESCE((SELECT MAX(created_at) FROM messages WHERE conversation_id = ?), updated_at)
+        WHERE id = ?`,
+      args: [Number(previous.lastInsertRowid), Number(previous.lastInsertRowid), Number(previous.lastInsertRowid)],
+    });
+  }
+
+  await db.execute(`
     CREATE TABLE IF NOT EXISTS facts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       content TEXT NOT NULL,

@@ -15,13 +15,17 @@ function isEnabled(tool) {
   return typeof tool.isEnabled !== 'function' || tool.isEnabled();
 }
 
-function getToolDefinitions() {
+function getToolDefinitions({ privateMode = false } = {}) {
   return tools
     .filter(isEnabled)
+    .filter(tool => !privateMode || !['save_note', 'create_reminder'].includes(tool.name))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
 }
 
-async function executeTool(name, args = {}) {
+async function executeTool(name, args = {}, { privateMode = false } = {}) {
+  if (privateMode && ['save_note', 'create_reminder'].includes(name)) {
+    throw new Error(`Tool "${name}" is unavailable in private mode.`);
+  }
   const tool = toolsByName.get(name);
   if (!tool || !isEnabled(tool)) {
     throw new Error(`Tool "${name}" is unavailable.`);

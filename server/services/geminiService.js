@@ -174,13 +174,13 @@ function createGeminiClient({
     return data;
   }
 
-  async function streamChatWithTools(messages, systemInstruction, onText) {
+  async function streamChatWithTools(messages, systemInstruction, onText, { privateMode = false } = {}) {
     const contents = messages.map(message => ({ role: message.role, parts: message.parts || [{ text: message.text }] }));
-    const definitions = getToolDefinitions();
+    const definitions = getToolDefinitions({ privateMode });
     const tools = definitions.length ? [{ functionDeclarations: definitions }] : [];
     const state = { selectedModel: CHAT_MODEL };
     return runToolLoop({
-      contents, tools, execute: executeTool,
+      contents, tools, execute: (name, args) => executeTool(name, args, { privateMode }),
       generate: async (turnContents, turnTools) => {
         const body = { contents: turnContents };
         if (systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
@@ -223,19 +223,19 @@ function createGeminiClient({
     return data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
   }
 
-  async function chatWithTools(messages, systemInstruction) {
+  async function chatWithTools(messages, systemInstruction, { privateMode = false } = {}) {
     const contents = messages.map(message => ({
       role: message.role,
       parts: message.parts || [{ text: message.text }],
     }));
-    const definitions = getToolDefinitions();
+    const definitions = getToolDefinitions({ privateMode });
     const tools = definitions.length > 0 ? [{ functionDeclarations: definitions }] : [];
     const state = { selectedModel: CHAT_MODEL };
 
     return runToolLoop({
       contents,
       tools,
-      execute: executeTool,
+      execute: (name, args) => executeTool(name, args, { privateMode }),
       generate: (turnContents, turnTools) => {
         const body = { contents: turnContents };
         if (systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
