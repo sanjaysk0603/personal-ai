@@ -42,7 +42,16 @@ async function listConversations() {
       (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message_preview
     FROM conversations c ORDER BY c.updated_at DESC, c.id DESC
   `);
-  return result.rows;
+  return result.rows.map(row => {
+    const normalized = String(row.last_message_preview || '').replace(/\s+/g, ' ').trim();
+    const preview = normalized.length > 80 ? `${normalized.slice(0, 79).trimEnd()}…` : normalized;
+    return {
+      ...row,
+      last_message_preview: preview,
+      lastMessagePreview: preview,
+      updatedAt: row.updated_at,
+    };
+  });
 }
 
 async function renameConversation(id, title) {

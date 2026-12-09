@@ -83,6 +83,7 @@ curl -N http://localhost:3000/chat/stream -H 'Content-Type: application/json' -H
 ### Conversation endpoints
 
 All conversation endpoints require `x-api-secret: YOUR_SECRET`.
+`GET /conversations` returns both `last_message_preview` and `lastMessagePreview` (normalized and limited to 80 characters) plus both `updated_at` and `updatedAt`.
 
 ```sh
 curl http://localhost:3000/conversations -H 'x-api-secret: YOUR_SECRET'

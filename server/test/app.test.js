@@ -138,7 +138,7 @@ test('conversation endpoints validate, paginate oldest first, and delete message
     statements.push(statement);
     const sql = typeof statement === 'string' ? statement : statement.sql;
     if (sql.startsWith('INSERT INTO conversations')) return { lastInsertRowid: 15 };
-    if (sql.includes('SELECT c.id, c.title')) return { rows: [{ id: 15, title: 'Chat', last_message_preview: 'hello', updated_at: 'now' }] };
+    if (sql.includes('SELECT c.id, c.title')) return { rows: [{ id: 15, title: 'Chat', last_message_preview: `  ${'This is a long message with line breaks\n and extra   spaces '.repeat(4)}  `, updated_at: 'now' }] };
     if (sql.startsWith('UPDATE conversations')) return { rowsAffected: 1 };
     if (sql.startsWith('DELETE FROM conversations')) return { rowsAffected: 1 };
     if (sql.includes('FROM conversations WHERE id')) return { rows: [{ id: 15, title: 'Chat' }] };
@@ -156,7 +156,12 @@ test('conversation endpoints validate, paginate oldest first, and delete message
   assert.equal(created.status, 201);
   assert.equal((await created.json()).id, 15);
   const listed = await fetch(`${base}/conversations`, { headers });
-  assert.equal((await listed.json()).conversations[0].last_message_preview, 'hello');
+  const conversation = (await listed.json()).conversations[0];
+  assert.equal(conversation.last_message_preview.length, 80);
+  assert.equal(conversation.lastMessagePreview, conversation.last_message_preview);
+  assert.equal(conversation.updatedAt, conversation.updated_at);
+  assert.ok(!/\s{2}|\n/.test(conversation.lastMessagePreview));
+  assert.ok(conversation.lastMessagePreview.endsWith('…'));
   const page = await fetch(`${base}/conversations/15/messages?limit=2&before=4`, { headers });
   assert.deepEqual((await page.json()).messages.map(item => item.id), [2, 3]);
   const invalid = await fetch(`${base}/conversations/15/messages?limit=201`, { headers });
