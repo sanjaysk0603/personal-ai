@@ -30,6 +30,32 @@ test('startup config reports all missing required variables', () => {
   );
 });
 
+test('trust proxy defaults to one hop and accepts an environment override', () => {
+  const base = { GEMINI_API_KEY: 'key', TURSO_DATABASE_URL: 'url', TURSO_AUTH_TOKEN: 'token', API_SECRET: 'secret' };
+  assert.equal(getConfig(base).trustProxy, 1);
+  assert.equal(getConfig({ ...base, TRUST_PROXY: '2' }).trustProxy, '2');
+  assert.equal(getConfig({ ...base, TRUST_PROXY: 'false' }).trustProxy, 'false');
+});
+
+test('chat failure logs route, client status, and cause without prompt or secrets', async t => {
+  const { logger } = require('../utils/logger');
+  const originalError = logger.error;
+  const records = [];
+  logger.error = (fields, message) => records.push({ fields, message });
+  const prompt = 'private prompt text';
+  const server = createApp('test-secret', async () => { throw new Error(prompt); }).listen(0);
+  t.after(() => { server.close(); logger.error = originalError; });
+  await new Promise(resolve => server.once('listening', resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/chat`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-secret': 'test-secret' },
+    body: JSON.stringify({ message: prompt }),
+  });
+  assert.equal(response.status, 500);
+  assert.deepEqual(records[0].fields, { route: '/chat', status: 500, cause: 'internal' });
+  assert.equal(JSON.stringify(records).includes(prompt), false);
+  assert.equal(JSON.stringify(records).includes('test-secret'), false);
+});
+
 test('API secret comparison handles equal, unequal, and missing values', () => {
   assert.equal(secretMatches('abc123', 'abc123'), true);
   assert.equal(secretMatches('abc123', 'abc124'), false);
@@ -41,7 +67,11 @@ test('model checker lists capabilities and checks configured model availability'
   let requestedUrl;
   const result = await checkModels({
     apiKey: 'mock-secret', fallbackModel: 'fallback-chat',
-    fetchImpl: async url => {
+    fetchImpl: async (url, init) => {
+      if (url.includes(':generateContent')) {
+        assert.equal(JSON.parse(init.body).contents[0].parts[0].text, 'Reply OK');
+        return { ok: url.includes('gemini-3.1-flash-lite') || url.includes('fallback-chat'), status: url.includes('gemini-3.1-flash-lite') || url.includes('fallback-chat') ? 200 : 403 };
+      }
       requestedUrl = url;
       return { ok: true, json: async () => ({ models: [
         { name: 'models/gemini-3.1-flash-lite', supportedGenerationMethods: ['generateContent'] },
@@ -54,6 +84,11 @@ test('model checker lists capabilities and checks configured model availability'
   assert.equal(result.configured.chat.available, true);
   assert.equal(result.configured.fallback.available, true);
   assert.equal(result.configured.embedding.available, true);
+  assert.deepEqual(result.generationChecks.map(item => item.model), [
+    'gemini-3.1-flash-lite', 'fallback-chat', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite',
+  ]);
+  assert.equal(result.generationChecks[0].worksOnFreeKey, true);
+  assert.equal(result.generationChecks[2].status, 403);
 });
 
 test('check-models loads without importing the database client', () => {
@@ -269,15 +304,15 @@ test('notes, reminders, export, and briefing endpoints use mocked database recor
     statements.push(statement);
     const sql = typeof statement === 'string' ? statement : statement.sql;
     if (sql.includes('SELECT id, content AS text, created_at AS createdAt FROM notes')) return { rows: [{ id: 2, text: 'Note', createdAt: 'today' }] };
-    if (sql.includes('SELECT id, content AS text, due_at AS dueAt, done FROM reminders')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-09T10:00:00+05:30', done: 0 }] };
+    if (sql.includes('SELECT id, content AS text, due_at AS dueAt, done FROM reminders')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-10T10:00:00+05:30', done: 0 }] };
     if (sql.startsWith('INSERT INTO reminders')) return { lastInsertRowid: 4 };
-    if (sql.startsWith('SELECT id, content AS text, due_at AS dueAt, done FROM reminders WHERE')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-09T10:00:00+05:30', done: 0 }] };
+    if (sql.startsWith('SELECT id, content AS text, due_at AS dueAt, done FROM reminders WHERE')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-10T10:00:00+05:30', done: 0 }] };
     if (sql.startsWith('DELETE FROM notes') || sql.startsWith('DELETE FROM reminders')) return { rowsAffected: 1 };
     if (sql.startsWith('SELECT id, title, created_at AS createdAt')) return { rows: [{ id: 1, title: 'Trip' }] };
     if (sql.startsWith('SELECT id, conversation_id AS conversationId')) return { rows: [{ id: 9, conversationId: 1, content: 'Saved text' }] };
     if (sql.startsWith('SELECT id, content, importance')) return { rows: [{ id: 3, content: 'Likes tea', importance: 4 }] };
     if (sql.includes('FROM notes ORDER BY id')) return { rows: [{ id: 2, text: 'Note' }] };
-    if (sql.includes('FROM reminders ORDER BY id')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-09T10:00:00+05:30', done: 0 }] };
+    if (sql.includes('FROM reminders ORDER BY id')) return { rows: [{ id: 4, text: 'Call', dueAt: '2026-12-10T10:00:00+05:30', done: 0 }] };
     return { rowsAffected: 1, rows: [] };
   };
   const server = createApp('data-secret').listen(0);
@@ -295,7 +330,7 @@ test('notes, reminders, export, and briefing endpoints use mocked database recor
   const exported = await fetch(`${base}/export?conversationId=1`, { headers });
   assert.equal((await exported.json()).messages[0].content, 'Saved text');
   const briefing = await fetch(`${base}/briefing`, { headers });
-  assert.equal((await briefing.json()).date, '2026-12-09');
+  assert.equal((await briefing.json()).date, '2026-12-10');
   assert.ok(!statements.some(item => (typeof item === 'string' ? item : item.sql).includes('GEMINI_API_KEY')));
 });
 

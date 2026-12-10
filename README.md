@@ -32,7 +32,7 @@ flowchart LR
 1. Install Node.js 18+ and dependencies: `npm install`.
 2. Create a free Gemini API key and a Turso database. Create a Tavily key only if you want web search.
 3. Copy `.env.example` to `.env` and fill in the required environment variables listed below. Keep `.env` private.
-4. Run `npm test` to run the mocked test suite. Optionally run `npm run check:models` to check available Gemini model capabilities.
+4. Run `npm test` to run the mocked test suite. Optionally run `npm run check:models` to list Gemini model capabilities and send a tiny `Reply OK` prompt to the configured chat model, fallback, and candidate Flash Lite models. Its generation checks print each model's HTTP status and whether it works with the configured key; the key is never printed.
 5. Start the API with `npm start` (or `npm run dev` during development). The API listens on `PORT`, defaulting to 3000.
 
 ## Environment variables
@@ -47,6 +47,7 @@ flowchart LR
 | `API_SECRET` | Yes | Shared value for the `x-api-secret` request header |
 | `PORT` | No | HTTP listen port |
 | `CORS_ORIGINS` | No | Comma-separated allowed browser origins |
+| `TRUST_PROXY` | No | Express trusted proxy setting; defaults to `1` for Render's single proxy hop. Set `false` to disable proxy trust. |
 | `RATE_LIMIT_WINDOW_MS` | No | Rate-limit window in milliseconds |
 | `CHAT_RATE_LIMIT_MAX` | No | Chat requests per IP per window |
 | `STREAM_RATE_LIMIT_MAX` | No | Stream requests per IP per window |
@@ -156,6 +157,7 @@ curl http://localhost:3000/usage -H 'x-api-secret: YOUR_SECRET'
 ## Render deployment notes
 
 - Use `npm install` as the build command and `npm start` as the start command.
+- `TRUST_PROXY` defaults to `1`, matching Render's single proxy hop and allowing per-client rate limiting behind its proxy.
 - Configure the required variables in Render’s environment settings. Set `CORS_ORIGINS` to the exact frontend origins when browser clients are used.
 - Render’s free web services may sleep when idle. Persistent memory is stored in Turso rather than the service filesystem.
 - Schema migrations run automatically when the server starts.

@@ -10,10 +10,12 @@ const { runToolLoop } = require('./toolLoop');
 const { logger } = require('../utils/logger');
 
 class GeminiApiError extends Error {
-  constructor(status) {
+  constructor(status, model, cause) {
     super(`Gemini request failed${status ? ` with status ${status}` : ''}.`);
     this.name = 'GeminiApiError';
     this.status = status;
+    this.model = model;
+    this.causeType = cause;
   }
 }
 
@@ -44,8 +46,8 @@ function modelUrl(model, method) {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:${method}?key=${process.env.GEMINI_API_KEY}`;
 }
 
-async function readGeminiStream(response, onText) {
-  if (!response.body?.getReader) throw new GeminiApiError(response.status);
+async function readGeminiStream(response, onText, model) {
+  if (!response.body?.getReader) throw new GeminiApiError(response.status, model);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -76,7 +78,7 @@ async function readGeminiStream(response, onText) {
     if (buffer) processEvent(buffer);
   } catch (error) {
     if (error instanceof GeminiApiError) throw error;
-    throw new GeminiApiError(response.status);
+    throw new GeminiApiError(response.status, model);
   }
   return { candidates: [{ content: { role: 'model', parts } }], usageMetadata };
 }
@@ -87,6 +89,7 @@ function createGeminiClient({
   random = Math.random,
 } = {}) {
   async function requestOnce(url, body) {
+    const model = new URL(url).pathname.split('/').pop().split(':')[0];
     let response;
     try {
       response = await fetchImpl(url, {
@@ -94,8 +97,9 @@ function createGeminiClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-    } catch {
-      throw new GeminiApiError();
+    } catch (error) {
+      const timeout = error?.name === 'AbortError' || error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT';
+      throw new GeminiApiError(undefined, model, timeout ? 'timeout' : undefined);
     }
 
     let data;
@@ -106,9 +110,9 @@ function createGeminiClient({
     }
     if (!response.ok) {
       if (response.status === 404) logGemini404(url, new URL(url).pathname.split('/').pop().split(':')[0]);
-      throw new GeminiApiError(response.status);
+      throw new GeminiApiError(response.status, model);
     }
-    if (!data || typeof data !== 'object') throw new GeminiApiError(response.status);
+    if (!data || typeof data !== 'object') throw new GeminiApiError(response.status, model);
     return data;
   }
 
@@ -166,10 +170,10 @@ function createGeminiClient({
     });
     if (!response.ok) {
       if (response.status === 404) logGemini404(url, model);
-      throw new GeminiApiError(response.status);
+      throw new GeminiApiError(response.status, model);
     }
     logger.info({ model }, 'Gemini response received');
-    const data = await readGeminiStream(response, onText);
+    const data = await readGeminiStream(response, onText, model);
     data._model = model;
     return data;
   }
