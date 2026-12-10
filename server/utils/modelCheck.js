@@ -4,10 +4,18 @@ const CANDIDATE_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', '
 
 async function checkModels({ apiKey, fallbackModel = '', fetchImpl = globalThis.fetch }) {
   if (!apiKey) throw new Error('GEMINI_API_KEY is missing.');
-  const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
-  if (!response.ok) throw new Error(`Gemini ListModels request failed with status ${response.status}.`);
-  const data = await response.json();
-  const models = (data.models || []).map(model => ({
+  const listedModels = [];
+  let pageToken = '';
+  do {
+    const params = new URLSearchParams({ key: apiKey, pageSize: '1000' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models?${params}`);
+    if (!response.ok) throw new Error(`Gemini ListModels request failed with status ${response.status}.`);
+    const data = await response.json();
+    listedModels.push(...(data.models || []));
+    pageToken = data.nextPageToken || '';
+  } while (pageToken);
+  const models = listedModels.map(model => ({
     name: model.name?.replace(/^models\//, ''),
     methods: model.supportedGenerationMethods || [],
   }));
@@ -23,6 +31,21 @@ async function checkModels({ apiKey, fallbackModel = '', fetchImpl = globalThis.
       return { model, status: null, worksOnFreeKey: false };
     }
   }));
+  let embeddingCheck;
+  try {
+    const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(EMBED_MODEL)}:embedContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: { parts: [{ text: 'test' }] } }),
+    });
+    let vectorLength = null;
+    if (response.ok) {
+      const data = await response.json();
+      if (Array.isArray(data.embedding?.values)) vectorLength = data.embedding.values.length;
+    }
+    embeddingCheck = { model: EMBED_MODEL, status: response.status, vectorLength };
+  } catch {
+    embeddingCheck = { model: EMBED_MODEL, status: null, vectorLength: null };
+  }
   return {
     models: models.map(model => ({ name: model.name, generateContent: model.methods.includes('generateContent'), embedContent: model.methods.includes('embedContent') })),
     configured: {
@@ -31,6 +54,7 @@ async function checkModels({ apiKey, fallbackModel = '', fetchImpl = globalThis.
       embedding: { model: EMBED_MODEL, available: models.some(model => model.name === EMBED_MODEL && model.methods.includes('embedContent')) },
     },
     generationChecks: checks,
+    embeddingCheck,
   };
 }
 

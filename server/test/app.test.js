@@ -65,6 +65,7 @@ test('API secret comparison handles equal, unequal, and missing values', () => {
 
 test('model checker lists capabilities and checks configured model availability', async () => {
   let requestedUrl;
+  const listUrls = [];
   const result = await checkModels({
     apiKey: 'mock-secret', fallbackModel: 'fallback-chat',
     fetchImpl: async (url, init) => {
@@ -72,15 +73,26 @@ test('model checker lists capabilities and checks configured model availability'
         assert.equal(JSON.parse(init.body).contents[0].parts[0].text, 'Reply OK');
         return { ok: url.includes('gemini-3.1-flash-lite') || url.includes('fallback-chat'), status: url.includes('gemini-3.1-flash-lite') || url.includes('fallback-chat') ? 200 : 403 };
       }
+      if (url.includes(':embedContent')) {
+        assert.equal(JSON.parse(init.body).content.parts[0].text, 'test');
+        return { ok: true, status: 200, json: async () => ({ embedding: { values: [0.1, 0.2, 0.3] } }) };
+      }
       requestedUrl = url;
-      return { ok: true, json: async () => ({ models: [
-        { name: 'models/gemini-3.1-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      listUrls.push(url);
+      const page = new URL(url).searchParams.get('pageToken');
+      return { ok: true, json: async () => page ? ({ models: [
         { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
         { name: 'models/fallback-chat', supportedGenerationMethods: ['generateContent'] },
-      ] }) };
+      ] }) : ({ models: [
+        { name: 'models/gemini-3.1-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      ], nextPageToken: 'page-2' }) };
     },
   });
-  assert.match(requestedUrl, /v1beta\/models\?key=mock-secret$/);
+  assert.match(requestedUrl, /v1beta\/models\?/);
+  assert.equal(new URL(requestedUrl).searchParams.get('key'), 'mock-secret');
+  assert.equal(listUrls.length, 2);
+  assert.equal(new URL(listUrls[0]).searchParams.get('pageSize'), '1000');
+  assert.equal(new URL(listUrls[1]).searchParams.get('pageToken'), 'page-2');
   assert.equal(result.configured.chat.available, true);
   assert.equal(result.configured.fallback.available, true);
   assert.equal(result.configured.embedding.available, true);
@@ -89,6 +101,7 @@ test('model checker lists capabilities and checks configured model availability'
   ]);
   assert.equal(result.generationChecks[0].worksOnFreeKey, true);
   assert.equal(result.generationChecks[2].status, 403);
+  assert.deepEqual(result.embeddingCheck, { model: 'gemini-embedding-001', status: 200, vectorLength: 3 });
 });
 
 test('check-models loads without importing the database client', () => {
@@ -330,7 +343,7 @@ test('notes, reminders, export, and briefing endpoints use mocked database recor
   const exported = await fetch(`${base}/export?conversationId=1`, { headers });
   assert.equal((await exported.json()).messages[0].content, 'Saved text');
   const briefing = await fetch(`${base}/briefing`, { headers });
-  assert.equal((await briefing.json()).date, '2026-12-10');
+  assert.equal((await briefing.json()).date, new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()));
   assert.ok(!statements.some(item => (typeof item === 'string' ? item : item.sql).includes('GEMINI_API_KEY')));
 });
 
