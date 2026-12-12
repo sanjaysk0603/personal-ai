@@ -10,18 +10,28 @@ const imageInput = z.object({
     return Buffer.from(value, 'base64').byteLength <= 1.5 * 1024 * 1024;
   }, 'Image must be valid base64 no larger than 1.5 MB.'),
 });
+const positiveId = z.union([
+  z.number().int().positive(),
+  z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().positive()),
+]);
 const chatBody = z.object({
   message: z.string().min(1).max(20000),
-  conversationId: z.number().int().positive().optional(),
+  conversationId: positiveId.optional(),
   private: z.boolean().optional(),
   images: z.array(imageInput).max(3).optional(),
 });
 function validateChat(req, res, next) {
   const parsed = chatBody.safeParse(req.body);
   if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path[0] || 'request';
+    const message = field === 'conversationId'
+      ? 'conversationId must be a positive integer.'
+      : field === 'message'
+        ? 'message must be a non-empty string up to 20000 characters.'
+        : `${field} is invalid.`;
     res.locals.chatFailureLogged = true;
     logger.error({ route: req.path === '/stream' ? '/chat/stream' : '/chat', status: 400, cause: 'validation' }, 'Chat request failed');
-    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'message must be a non-empty string up to 20000 characters.' } });
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message } });
   }
   req.chatMessage = parsed.data.message;
   req.chatOptions = { conversationId: parsed.data.conversationId, private: parsed.data.private === true, images: parsed.data.images || [] };

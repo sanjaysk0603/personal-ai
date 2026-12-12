@@ -212,6 +212,15 @@ test('conversation endpoints validate, paginate oldest first, and delete message
   assert.ok(conversation.lastMessagePreview.endsWith('…'));
   const page = await fetch(`${base}/conversations/15/messages?limit=2&before=4`, { headers });
   assert.deepEqual((await page.json()).messages.map(item => item.id), [2, 3]);
+  for (const request of [
+    fetch(`${base}/conversations/not-a-number`, { method: 'DELETE', headers }),
+    fetch(`${base}/conversations/not-a-number`, { method: 'PATCH', headers, body: JSON.stringify({ title: 'Renamed' }) }),
+    fetch(`${base}/conversations/not-a-number/messages`, { headers }),
+  ]) {
+    const response = await request;
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.message, 'conversationId must be a positive integer.');
+  }
   const invalid = await fetch(`${base}/conversations/15/messages?limit=201`, { headers });
   assert.equal(invalid.status, 400);
   const renamed = await fetch(`${base}/conversations/15`, { method: 'PATCH', headers, body: JSON.stringify({ title: 'Renamed' }) });
@@ -220,6 +229,34 @@ test('conversation endpoints validate, paginate oldest first, and delete message
   assert.deepEqual(await deleted.json(), { deleted: true });
   assert.ok(statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM messages')));
   assert.ok(!statements.some(item => (typeof item === 'string' ? item : item.sql).startsWith('DELETE FROM facts')));
+});
+
+test('chat and stream coerce numeric conversation IDs and name invalid IDs', async t => {
+  const received = [];
+  const server = createApp('id-secret', async (_message, options) => {
+    received.push(['chat', options.conversationId]);
+    return { reply: 'ok' };
+  }, async (_message, _onText, options) => {
+    received.push(['stream', options.conversationId]);
+    return { reply: 'ok' };
+  }).listen(0);
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { 'x-api-secret': 'id-secret', 'Content-Type': 'application/json' };
+  for (const route of ['/chat', '/chat/stream']) {
+    for (const value of [10, '10']) {
+      const response = await fetch(`${base}${route}`, { method: 'POST', headers, body: JSON.stringify({ message: 'hello', conversationId: value }) });
+      assert.equal(response.status, 200);
+      await response.text();
+      assert.equal(received.at(-1)[1], 10);
+    }
+    for (const value of ['invalid', 0, -1, true]) {
+      const response = await fetch(`${base}${route}`, { method: 'POST', headers, body: JSON.stringify({ message: 'hello', conversationId: value }) });
+      assert.equal(response.status, 400);
+      assert.deepEqual((await response.json()).error, { code: 'VALIDATION_ERROR', message: 'conversationId must be a positive integer.' });
+    }
+  }
 });
 
 test('private chat options pass through and writing tools are disabled', async t => {
